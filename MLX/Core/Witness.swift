@@ -64,7 +64,7 @@ final class Witness: ObservableObject {
         let seq = defaults.string(forKey: "witness.sequencer") ?? info.sequencer
         if defaults.string(forKey: "witness.sequencer") == nil { defaults.set(seq, forKey: "witness.sequencer") }
         guard seq == info.sequencer else {
-            flag("mlx.app now signs with a different sequencer key than the one this Mac pinned.")
+            flag(String(localized: "mlx.app now signs with a different sequencer key than the one this Mac pinned."))
             return nil
         }
         var anchor = defaults.string(forKey: "witness.anchor")
@@ -78,16 +78,20 @@ final class Witness: ObservableObject {
         let (noteData, resp) = try await URLSession.shared.data(from: api.base.appendingPathComponent("api/log/checkpoint"))
         guard (resp as? HTTPURLResponse)?.statusCode == 200, let note = String(data: noteData, encoding: .utf8) else { return }
         guard let cp = TLog.parseCheckpoint(note, sequencer: keys.seq) else {
-            flag("The checkpoint mlx.app served isn't signed by the sequencer key.")
+            flag(String(localized: "The checkpoint mlx.app served isn't signed by the sequencer key."))
             return
         }
         if let s = state {
             if cp.size < s.size {
-                evidence(s.note, note, why: "mlx.app showed a smaller log than this Mac already cosigned")
+                evidence(s.note, note, why: "mlx.app showed a smaller log than this Mac already cosigned",
+                         shown: String(localized: "Inconsistency found: mlx.app showed a smaller log than this Mac already cosigned. Evidence saved."))
                 return
             }
             if cp.size == s.size {
-                if cp.root.hex != s.root { evidence(s.note, note, why: "two different roots for the same log size") }
+                if cp.root.hex != s.root {
+                    evidence(s.note, note, why: "two different roots for the same log size",
+                             shown: String(localized: "Inconsistency found: two different roots for the same log size. Evidence saved."))
+                }
                 else { try await cosign(api: api, cp) }
                 return
             }
@@ -95,7 +99,8 @@ final class Witness: ObservableObject {
             let proof = p.proof.compactMap { Data(hexString: $0) }
             guard let old = Data(hexString: s.root),
                   TLog.verifyConsistency(m: s.size, n: cp.size, root1: old, root2: cp.root, proof: proof) else {
-                evidence(s.note, note, why: "the new checkpoint doesn't extend the one this Mac cosigned")
+                evidence(s.note, note, why: "the new checkpoint doesn't extend the one this Mac cosigned",
+                         shown: String(localized: "Inconsistency found: the new checkpoint doesn't extend the one this Mac cosigned. Evidence saved."))
                 return
             }
         }
@@ -143,18 +148,19 @@ final class Witness: ObservableObject {
                 : TLog.verifyConsistency(m: mine.size, n: aSize, root1: myRoot, root2: aRoot, proof: proof)
         }
         anchorCheck = (aSize, Date(), ok)
-        if !ok { flag("The newest Solana anchor doesn't agree with the log this Mac cosigned (anchor at size \(aSize), tx \(sig)).") }
+        if !ok { flag(String(localized: "The newest Solana anchor doesn't agree with the log this Mac cosigned (anchor at size \(aSize), tx \(sig)).")) }
     }
 
     // MARK: evidence
 
-    private func evidence(_ a: String, _ b: String, why: String) {
+    /// `why` goes into the evidence file (English); `shown` is the line Settings shows, in the Mac's language.
+    private func evidence(_ a: String, _ b: String, why: String, shown: String) {
         let text = "MLX Node witness evidence, \(ISO8601DateFormatter().string(from: Date()))\n\(why)\n\n--- cosigned before ---\n\(a)\n--- served now ---\n\(b)\n"
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("MLX", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("witness-evidence-\(Int(Date().timeIntervalSince1970)).txt")
         try? text.data(using: .utf8)?.write(to: url, options: .atomic)
-        flag("Inconsistency found: \(why). Evidence saved.")
+        flag(shown)
     }
 
     private func flag(_ why: String) {

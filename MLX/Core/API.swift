@@ -64,7 +64,7 @@ struct API: Sendable {
         let (out, resp) = try await API.session.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if !(200..<300).contains(code) {
-            throw Failure(message: (try? JSONDecoder().decode(ErrorReply.self, from: out))?.error ?? "mlx.app answered \(code)")
+            throw Failure(message: (try? JSONDecoder().decode(ErrorReply.self, from: out))?.error ?? String(localized: "mlx.app answered \(code)"))
         }
         return try JSONDecoder().decode(T.self, from: out)
     }
@@ -72,7 +72,7 @@ struct API: Sendable {
     func get<T: Decodable>(_ path: String, as: T.Type = T.self) async throws -> T {
         let (data, resp) = try await API.session.data(from: base.appendingPathComponent(path))
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if !(200..<300).contains(code) { throw Failure(message: "mlx.app answered \(code)") }
+        if !(200..<300).contains(code) { throw Failure(message: String(localized: "mlx.app answered \(code)")) }
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -91,6 +91,20 @@ struct API: Sendable {
         var c = URLComponents(url: walletBase, resolvingAgainstBaseURL: false)!
         c.queryItems = [URLQueryItem(name: "link", value: json.base64URL)]
         return c.url!
+    }
+
+    /// The `bind_device` body that links this Mac to `account`, signed by this Mac's key: the wallet built into MLX Node
+    /// (0.12) sends it straight to the ledger, with no browser in between.
+    func bindBody(account: String, chain: String) throws -> [String: Canon] {
+        let ts = Int(Date().timeIntervalSince1970 * 1000)
+        let name = SystemInfo.name, chip = String(SystemInfo.chip.prefix(24)), mem = SystemInfo.memoryGB, os = String(SystemInfo.os.prefix(24))
+        let msg = Signing.linkMessage(chain: chain, account: account, device: key.publicKeyHex, name: name, chip: chip, memoryGB: mem, os: os, ts: ts)
+        let sig = try key.sign(msg)
+        var body: [String: Canon] = ["type": .string("bind_device"), "device": .string(key.publicKeyHex), "name": .string(name), "ts": .int(ts), "proof": .string(sig)]
+        if !chip.isEmpty { body["chip"] = .string(chip) }
+        if mem > 0 && mem <= 1024 { body["memoryGB"] = .int(mem) }
+        if !os.isEmpty { body["os"] = .string(os) }
+        return body
     }
 
     struct DeviceOwner: Decodable { let linked: Bool; let account: String?; let at: Double? }
@@ -118,6 +132,9 @@ struct HelloBody: Encodable {
     var tps: Double?
     /// The hardware model ("Mac16,10"), so MLX World can show which kind of Mac this is (0.8.3).
     var hw: String = SystemInfo.model
+    /// A hash of this Mac's hardware ID (0.14.4, `SystemInfo.hardwareID`), so one Mac counts once however many
+    /// device keys or wallets it has had. Never the ID itself.
+    var hwid: String? = SystemInfo.hardwareID
     struct Today: Encodable { let jobs: Int; let tokens: Int; let passRate: Double? }
     struct Calibration: Encodable { let tokPerSec: Double; let model: String }
     struct Pod: Encodable { let jaccl: Bool; let rdma: Bool }
@@ -134,21 +151,33 @@ struct HelloReply: Decodable {
     let earning: Earning?
     /// From the owner's iPhone or iPad (MLX.app): pause, resume or new limits.
     let commands: [Command]?
+    /// The app catalog's and the announcements' revisions (0.11): the hub fetches them only when these change.
+    let catalogRev: String?
+    let inboxRev: Int?
+    /// The newest message or gift sent to this wallet from mlx.app (Admin → Push, 0.16): fetched when it changes.
+    let msgRev: Int?
     /// The current public (Developer ID-signed, notarized) build; `size` in bytes of its disk image.
     struct Latest: Decodable, Equatable { let version: String; let notes: String; let size: Int? }
-    struct Command: Decodable {
-        let id: String
-        let action: String
-        let limits: RemoteLimits?
-    }
-    struct RemoteLimits: Decodable {
-        let idleMinutes: Double?
-        let memoryPct: Double?
-        let hoursFrom: Double?
-        let hoursTo: Double?
-        let onlyOnAC: Bool?
-        let maxThermal: String?
-        let paused: Bool?
+    typealias Command = RemoteCommand
+
+    enum CodingKeys: String, CodingKey { case account, invited, jobs, calibration, latest, next, earning, commands, catalogRev, inboxRev, msgRev }
+
+    /// Only `account` must be right (a wrong one fails the heartbeat rather than unlinking the panel); every other field
+    /// is decoded on its own, so one field in the wrong shape (a bad limit from the phone, say) can't take the
+    /// heartbeat offline.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        account = try c.decodeIfPresent(String.self, forKey: .account)
+        invited = (try? c.decodeIfPresent(Bool.self, forKey: .invited)) ?? true
+        jobs = (try? c.decodeIfPresent(Bool.self, forKey: .jobs)) ?? false
+        calibration = (try? c.decodeIfPresent(CalibrationSpec.self, forKey: .calibration)) ?? nil
+        latest = (try? c.decodeIfPresent(Latest.self, forKey: .latest)) ?? nil
+        next = Safe.int(c.looseNumber(.next), in: 0...3600)
+        earning = (try? c.decodeIfPresent(Earning.self, forKey: .earning)) ?? nil
+        commands = (try? c.decodeIfPresent(LenientList<Command>.self, forKey: .commands))?.items
+        catalogRev = (try? c.decodeIfPresent(String.self, forKey: .catalogRev)).flatMap { $0 }.map { String($0.prefix(64)) }
+        inboxRev = Safe.int(c.looseNumber(.inboxRev), in: 0...Int.max)
+        msgRev = Safe.int(c.looseNumber(.msgRev), in: 0...Int.max)
     }
     /// Compute rewards for the wallet this Mac works for (amounts in MLX base units, 6 decimals).
     struct Earning: Decodable, Equatable {
@@ -190,6 +219,11 @@ struct HelloReply: Decodable {
         /// The seats on sale, smallest first (Nano, Lite, Core, Pro, Ultra; Latest editions on the newest chips), with
         /// what each earns on this Mac.
         let offers: [Offer]?
+        /// Mining referral bonuses (0.15, mlx.app 29 Oct 2026): settled today (UTC) and still locked, base units; the
+        /// wallet's referral tier ("normal", "kol", "strategic").
+        let refToday: String?
+        let refLocked: String?
+        let refTier: String?
 
         struct Offer: Decodable, Equatable, Identifiable {
             let tier: String
@@ -224,7 +258,7 @@ struct HelloReply: Decodable {
                 perDay = pd
                 fullPerDay = c.lenientUnits(.fullPerDay) ?? pd
                 times = c.lenientDouble(.times) ?? 0
-                lockDays = c.lenientDouble(.lockDays).map { Int($0.rounded()) }
+                lockDays = Safe.int(c.lenientDouble(.lockDays), in: 0...100_000)
                 fits = (try? c.decodeIfPresent(String.self, forKey: .fits)) ?? "full"
                 earnsAs = try? c.decodeIfPresent(String.self, forKey: .earnsAs)
             }
@@ -233,6 +267,7 @@ struct HelloReply: Decodable {
         enum CodingKeys: String, CodingKey {
             case units, weight, today, mined, perDayCap, perDayCapSmall, score, started, usdPerMlx, fullUnits, nodeName, macName
             case seat, throttled, macTier, chip, freePerDay, seatTier, seatName, seatNumber, best, maxTimes, offers
+            case refToday, refLocked, refTier
         }
 
         init(from decoder: Decoder) throws {
@@ -256,10 +291,13 @@ struct HelloReply: Decodable {
             freePerDay = c.lenientUnits(.freePerDay)
             seatTier = try? c.decodeIfPresent(String.self, forKey: .seatTier)
             seatName = try? c.decodeIfPresent(String.self, forKey: .seatName)
-            seatNumber = c.lenientDouble(.seatNumber).map { Int($0.rounded()) }
+            seatNumber = Safe.int(c.lenientDouble(.seatNumber), in: 0...1_000_000_000)
             best = try? c.decodeIfPresent(String.self, forKey: .best)
             maxTimes = c.lenientDouble(.maxTimes)
             offers = try? c.decodeIfPresent([Offer].self, forKey: .offers)
+            refToday = c.lenientUnits(.refToday)
+            refLocked = c.lenientUnits(.refLocked)
+            refTier = try? c.decodeIfPresent(String.self, forKey: .refTier)
         }
     }
 }
@@ -273,9 +311,9 @@ extension HelloReply.Earning {
 
     /// "Free seat", "Pro seat #12", "Ultra Latest seat".
     var seatTitle: String {
-        guard dedicated else { return "Free seat" }
-        let name = seatName ?? nodeName ?? "Dedicated"
-        return seatNumber.map { "\(name) seat #\($0)" } ?? "\(name) seat"
+        guard dedicated else { return String(localized: "Free seat") }
+        let name = seatName ?? nodeName ?? String(localized: "Dedicated")
+        return seatNumber.map { String(localized: "\(name) seat #\($0)") } ?? String(localized: "\(name) seat")
     }
 
     /// MLX from base units (6 decimals).
@@ -348,7 +386,7 @@ extension HelloReply.Earning {
 
     /// "80×", "1.5×": rounded down, so it never says more than mlx.app worked out.
     static func times(_ t: Double) -> String {
-        if t >= 10 { return "\(Int((t + 0.001).rounded(.down)))×" }
+        if t >= 10 { return "\(Safe.count((t + 0.001).rounded(.down)))×" }
         let d = ((t * 10) + 0.001).rounded(.down) / 10
         return d == d.rounded() ? "\(Int(d))×" : String(format: "%.1f×", d)
     }
@@ -365,7 +403,7 @@ extension KeyedDecodingContainer {
     /// MLX base units, normally a string ("1000000"); a whole number is accepted too.
     fileprivate func lenientUnits(_ key: Key) -> String? {
         if let s = try? decodeIfPresent(String.self, forKey: key) { return s }
-        if let d = try? decodeIfPresent(Double.self, forKey: key), d.isFinite { return String(Int64(d.rounded())) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key), d.isFinite { return String(Safe.count(d)) }
         return nil
     }
 }
@@ -385,9 +423,53 @@ struct JobReply: Decodable { let job: Job?; let reason: String?; let retryIn: Do
 
 struct ResultBody: Encodable {
     let job: String, outHash: String, tokens: Int, promptTokens: Int, tokPerSec: Double, ttftMs: Int, ms: Int, stop: String, text: String
+    /// MLX Node 0.10, commit-then-open: the generated token ids (they hash to outHash) and the root over the run's
+    /// hidden states. Left out when the model didn't record them.
+    var ids: [Int]? = nil
+    var commit: CommitInfo? = nil
+    /// MLX Node 0.19.3: ask for the next job with this result (mlx.app answers it in `ResultReply.next`), so a job takes
+    /// one request instead of two; `open` is the slice the previous result was asked to open.
+    var next: Bool? = nil
+    var memoryGB: Int? = nil
+    var open: OpenBody? = nil
 }
+struct CommitInfo: Encodable { let v: Int, root: String, steps: Int, layers: Int, dtype: String }
+/// The slice mlx.app asks to see (after it stored the root): decode step j, layer l.
+struct OpenAsk: Decodable { let j: Int; let l: Int }
+struct OpenBody: Encodable { let job: String, j: Int, l: Int, x: String, h: String, o: String, path: [String] }
 struct OK: Decodable { let ok: Bool? }
 /// The reply to a result. `match` is the server's known-answer verdict when it gives one.
-struct ResultReply: Decodable { let ok: Bool?; let match: Bool? }
+/// `next` (mlx.app with 0.19.3's `next: true`) is the next job, shaped like /api/worker/job's reply.
+struct ResultReply: Decodable { let ok: Bool?; let match: Bool?; let open: OpenAsk?; let next: JobReply? }
 struct ErrorReply: Decodable { let error: String? }
 struct Empty: Encodable {}
+
+
+/// A message from mlx.app to this wallet (Admin → Push, 0.16): text with links, and maybe a gift to claim before `claimBy`.
+struct WalletMessage: Decodable, Equatable {
+    struct Gift: Decodable, Equatable {
+        /// MLX, USDC or seat
+        let kind: String
+        /// MLX or USDC in base units (6 decimals)
+        let amount: String?
+        let tier: String?
+        let label: String
+    }
+    struct Claimed: Decodable, Equatable { let tx: String; let at: Double }
+    let id: String
+    let at: Double
+    let title: String
+    let body: String
+    let gift: Gift?
+    let claimBy: Double?
+    let claimed: Claimed?
+}
+
+struct MessagesReply: Decodable {
+    let items: [WalletMessage]
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = (try? c.decodeIfPresent(LenientList<WalletMessage>.self, forKey: .items))?.items ?? []
+    }
+    enum CodingKeys: String, CodingKey { case items }
+}

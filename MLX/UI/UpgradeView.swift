@@ -20,8 +20,8 @@ struct UpgradePanel: View {
         let id: String
         let offer: Offer?
         var free: Bool { offer == nil }
-        var name: String { offer?.name ?? "Free" }
-        var short: String { offer.map { UpgradePanel.short($0.name) } ?? "Free" }
+        var name: String { offer?.name ?? String(localized: "Free") }
+        var short: String { offer.map { UpgradePanel.short($0.name) } ?? String(localized: "Free") }
     }
 
     static let freeID = "free"
@@ -84,8 +84,11 @@ struct UpgradePanel: View {
     private func intro(_ e: Earning) -> some View {
         if let best = e.bestOffer {
             // "Your MacBook Pro (M5) can carry up to a Core Latest seat."
-            (Text("Your \(SystemInfo.macName(chip: e.chip)) can carry up to \(EarnCard.article(best.name)) ")
-                + Text(best.name).fontWeight(.semibold).foregroundColor(.primary) + Text(" seat."))
+            let mac = SystemInfo.macName(chip: e.chip)
+            let seat = Text(best.name).fontWeight(.semibold).foregroundColor(.primary)
+            // two keys so English gets its article ("a Core", "an Ultra"); other languages translate both alike
+            (best.name.first.map { "AEIOU".contains($0.uppercased()) } == true
+                ? Text("Your \(mac) can carry up to an \(seat) seat.") : Text("Your \(mac) can carry up to a \(seat) seat."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -124,9 +127,9 @@ struct UpgradePanel: View {
         let caption: String
         let color: Color
         switch t {
-        case .current: caption = "Current"; color = .green
-        case .best: caption = "Best for your Mac"; color = .green
-        case .notRecommended: caption = "Not recommended"; color = .red
+        case .current: caption = String(localized: "Current"); color = .green
+        case .best: caption = String(localized: "Best for your Mac"); color = .green
+        case .notRecommended: caption = String(localized: "Not recommended"); color = .red
         case .price: caption = Self.caption(x); color = .secondary
         }
         let greyed = t == .notRecommended
@@ -176,10 +179,11 @@ struct UpgradePanel: View {
         let mac = SystemInfo.macName(chip: e.chip)
         let here = Earning.rate(Earning.value(o.perDay))
         let full = Earning.perHour(Earning.value(o.fullPerDay))
-        var text = "Your \(mac) mines this seat as \(o.earnsAs ?? "a smaller seat"): up to \(here), not ~\(full)."
-        if let carrier = Self.carrier(o.tier) { text += " It mines in full once you link a Mac with \(carrier)." }
+        var text = o.earnsAs.map { String(localized: "Your \(mac) mines this seat as \($0): up to \(here), not ~\(full).") }
+            ?? String(localized: "Your \(mac) mines this seat as a smaller seat: up to \(here), not ~\(full).")
+        if let carrier = Self.carrier(o.tier) { text += " " + carrier }
         return Text(text)
-            .font(.caption)
+            .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
             .contentTransition(.opacity)
@@ -187,14 +191,14 @@ struct UpgradePanel: View {
     }
 
     /// The chip a Mac needs to mine a seat in full, from the seat's tier (mlx.app's `LATEST_CHIPS`: M6, M5 Pro, M5 Max,
-    /// M5 Ultra; change with it when Apple ships new chips).
+    /// M5 Ultra; change with it when Apple ships new chips), as the sentence the note ends with.
     static func carrier(_ tier: String) -> String? {
         switch tier {
-        case "SX": return "an M6"
-        case "MX": return "an M5 Pro or M5 Max"
-        case "LX": return "an M5 Ultra"
-        case "M": return "a Pro or Max chip"
-        case "L": return "an Ultra chip"
+        case "SX": return String(localized: "It mines in full once you link a Mac with an M6.")
+        case "MX": return String(localized: "It mines in full once you link a Mac with an M5 Pro or M5 Max.")
+        case "LX": return String(localized: "It mines in full once you link a Mac with an M5 Ultra.")
+        case "M": return String(localized: "It mines in full once you link a Mac with a Pro or Max chip.")
+        case "L": return String(localized: "It mines in full once you link a Mac with an Ultra chip.")
         default: return nil
         }
     }
@@ -217,7 +221,7 @@ struct UpgradePanel: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                     .contentTransition(.numericText(value: day ?? 0))
-                Text("MLX/h")
+                Text(verbatim: "MLX/h")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
                     .fixedSize()
@@ -229,14 +233,14 @@ struct UpgradePanel: View {
                 .contentTransition(.numericText(value: c.offer?.times ?? 1))
             if let usd = e.usdPerMlx, usd > 0, let day {
                 // "≈ $0.0125/h at today's price"
-                Text("\(EarnCard.dollars(String(Int64((day / 24 * 1_000_000).rounded())), usd))/h at today's price")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("\(EarnCard.dollars(String(Safe.count(day / 24 * 1_000_000)), usd))/h at today's price")
+                    .font(.callout).foregroundStyle(.secondary)
                     .contentTransition(.numericText(value: day))
             }
             VStack(alignment: .leading, spacing: 5) {
-                fact("tag.fill", c.offer.map { Self.price($0.price) } ?? "Free")
+                fact("tag.fill", c.offer.map { Self.price($0.price) } ?? String(localized: "Free"))
                 fact("lock.fill", lockLine(c))
-                fact(c.free ? "hourglass" : "bolt.fill", c.free ? "Sporadic AI jobs" : "AI jobs back to back")
+                fact(c.free ? "hourglass" : "bolt.fill", c.free ? String(localized: "Sporadic AI jobs") : String(localized: "AI jobs back to back"))
             }
             .padding(.top, 6)
         }
@@ -247,15 +251,15 @@ struct UpgradePanel: View {
 
     /// "30× your free seat"; on the free seat itself, "The free seat every Mac runs on".
     private func timesLine(_ c: Choice) -> String {
-        guard let o = c.offer, o.times > 0 else { return "The free seat every Mac runs on" }
-        return "\(Earning.times(o.times)) your free seat"
+        guard let o = c.offer, o.times > 0 else { return String(localized: "The free seat every Mac runs on") }
+        return String(localized: "\(Earning.times(o.times)) your free seat")
     }
 
     /// "Mined MLX unlocks after 10 days".
     private func lockLine(_ c: Choice) -> String {
         let days = c.offer == nil ? Self.freeLockDays : c.offer?.lockDays
-        guard let days, days > 0 else { return "Mined MLX unlocks after its lock-in" }
-        return days == 1 ? "Mined MLX unlocks after 1 day" : "Mined MLX unlocks after \(days) days"
+        guard let days, days > 0 else { return String(localized: "Mined MLX unlocks after its lock-in") }
+        return String(localized: "Mined MLX unlocks after \(days) days")
     }
 
     private func fact(_ icon: String, _ text: String) -> some View {
@@ -265,7 +269,7 @@ struct UpgradePanel: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 14)
             Text(text)
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .contentTransition(.opacity)
         }
@@ -283,13 +287,13 @@ struct UpgradePanel: View {
         }()
         let title: String
         if current {
-            title = "Your current seat"
+            title = String(localized: "Your current seat")
         } else if let b = instead {
-            title = "Get \(b.name) instead · \(Self.price(b.price))"
+            title = String(localized: "Get \(b.name) instead · \(Self.price(b.price))")
         } else if let o = c.offer {
-            title = "Get \(o.name) seat · \(Self.price(o.price))"
+            title = String(localized: "Get \(o.name) seat · \(Self.price(o.price))")
         } else {
-            title = "Free with MLX Node"
+            title = String(localized: "Free with MLX Node")
         }
         return VStack(spacing: 8) {
             Button {
@@ -301,7 +305,7 @@ struct UpgradePanel: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 3)
             }
-            .buttonStyle(.borderedProminent)
+            .prominentStyle()
             .tint(BrandMark.ink)
             .controlSize(.large)
             .disabled(c.free || current)
@@ -310,12 +314,12 @@ struct UpgradePanel: View {
                 if let o = c.offer, instead != nil, !current {
                     Button("Buy \(o.name) anyway") { m.openBuy(tier: o.tier) }
                         .buttonStyle(.link)
-                        .font(.caption)
+                        .font(.callout)
                         .transition(.opacity)
                 } else {
                     Button("Compare all seats") { m.openNodes() }
                         .buttonStyle(.link)
-                        .font(.caption)
+                        .font(.callout)
                         .transition(.opacity)
                 }
             }
@@ -338,6 +342,6 @@ struct UpgradePanel: View {
         f.locale = Locale(identifier: "en_US")
         f.maximumFractionDigits = usd == usd.rounded() ? 0 : 2
         f.minimumFractionDigits = usd == usd.rounded() ? 0 : 2
-        return f.string(from: NSNumber(value: usd)) ?? "$\(Int(usd))"
+        return f.string(from: NSNumber(value: usd)) ?? "$\(Safe.count(usd))"
     }
 }

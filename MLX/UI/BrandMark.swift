@@ -38,6 +38,33 @@ enum BrandMark {
         return img
     }
 
+    /// The menu bar icon with a dot at its top-right corner (0.11): red when something installed has an update (MLX
+    /// Node included), blue when there's something new (an app, an announcement, unread news). A ring of clear space
+    /// separates the dot from the glyph. With a dot the image can't be a template, so the glyph takes the menu bar's own
+    /// text colour at the moment it is drawn (light and dark menu bars).
+    static func menuIcon(mining: Bool, dot: NSColor?) -> NSImage {
+        guard let dot else { return menuIcon(mining: mining) }
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: true) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let glyph = mining ? NSColor(srgbRed: 0.941, green: 0.541, blue: 0.0, alpha: 1) : NSColor.labelColor
+            ctx.setFillColor(glyph.cgColor)
+            ctx.addPath(boxPath(in: rect.insetBy(dx: 1.5, dy: 1.5)))
+            ctx.fillPath(using: .evenOdd)
+            let d: CGFloat = 7
+            let c = CGRect(x: rect.maxX - d - 0.5, y: rect.minY + 0.5, width: d, height: d)
+            ctx.setBlendMode(.clear)
+            ctx.fillEllipse(in: c.insetBy(dx: -1.5, dy: -1.5))
+            ctx.setBlendMode(.normal)
+            ctx.setFillColor(dot.cgColor)
+            ctx.fillEllipse(in: c)
+            return true
+        }
+        img.isTemplate = false
+        img.accessibilityDescription = dot == .systemRed ? "MLX Node, update available" : "MLX Node, something new"
+        return img
+    }
+
     /// MDI alpha-x-box in its 24-unit grid (box 3…21, corner radius 2, the X from xPath), fitted to `r`.
     /// Filled even-odd, the X is a hole in the box.
     static func boxPath(in r: CGRect) -> CGPath {

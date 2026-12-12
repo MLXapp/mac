@@ -20,7 +20,7 @@ struct UpdateCard: View {
                     Text("MLX Node \(version) is available").font(.system(size: 13, weight: .semibold))
                     if !notes.isEmpty {
                         Text(notes)
-                            .font(.caption)
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -31,7 +31,7 @@ struct UpdateCard: View {
                     Button(action: start) {
                         Text("Update").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 4)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentStyle()
                     .tint(BrandMark.orange)
                     .controlSize(.small)
                     .transition(.opacity)
@@ -46,7 +46,7 @@ struct UpdateCard: View {
                         .animation(.linear(duration: 0.15), value: fraction)
                     HStack(spacing: 6) {
                         Text(line)
-                            .font(.caption)
+                            .font(.callout)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .contentTransition(.numericText())
@@ -62,7 +62,7 @@ struct UpdateCard: View {
             if case .failed(let message) = updater.state {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(message)
-                        .font(.caption)
+                        .font(.callout)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
@@ -70,14 +70,14 @@ struct UpdateCard: View {
                         Spacer(minLength: 0)
                         Button("Download in browser") { openURL(Updater.browserPage) }
                             .buttonStyle(.link)
-                            .font(.caption)
+                            .font(.callout)
                     }
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
             if case .manual(let message) = updater.state {
                 Text(message)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -94,10 +94,10 @@ struct UpdateCard: View {
     /// The status line while working; nil when idle, failed or handed to Finder.
     private var line: String? {
         switch updater.state {
-        case .downloading(let p): return p > 0 ? "Downloading… \(Int((p * 100).rounded()))%" : "Downloading…"
-        case .verifying: return "Checking signature…"
-        case .installing: return "Installing…"
-        case .readyToRelaunch: return "Restarting MLX Node…"
+        case .downloading(let p): return p > 0 ? String(localized: "Downloading… \(Int((p * 100).rounded()))%") : String(localized: "Downloading…")
+        case .verifying: return String(localized: "Checking signature…")
+        case .installing: return String(localized: "Installing…")
+        case .readyToRelaunch: return String(localized: "Restarting MLX Node…")
         case .idle, .failed, .manual: return nil
         }
     }

@@ -2,8 +2,8 @@ import Foundation
 
 /// What an `mlx://` link asks MLX Node to do.
 ///
-/// MLX Harness (the owner's other Mac app) runs AI models on this same Mac. While it does, it asks MLX Node to step
-/// aside so the two don't fight over memory and the GPU:
+/// Another app on this Mac that runs AI models (MLX Harness was the first) can ask MLX Node to step aside while it does,
+/// so the two don't fight over memory and the GPU:
 ///
 ///   mlx://yield?by=harness&minutes=10   pause network jobs for 10 minutes (default 10, 1…60)
 ///   mlx://resume?by=harness             end that pause now
@@ -16,6 +16,9 @@ enum LinkCommand: Equatable {
     case resume
     /// A yield or resume link from an unknown caller (`by` missing or not `harness`): do nothing.
     case ignore
+    /// mlx://invite?ref=name (0.15): the wallet that invited this Mac's owner, filled into Create wallet (never
+    /// applied to an existing wallet; the owner can still change or clear it).
+    case invite(String)
     /// Anything else: show the panel.
     case show
 
@@ -28,9 +31,14 @@ enum LinkCommand: Equatable {
         // mlx://yield?… (host) or mlx:yield?… / mlx:///yield?… (path)
         let host = (c?.host ?? "").lowercased()
         let action = host.isEmpty ? (c?.path ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() : host
-        guard action == "yield" || action == "resume" else { return .show }
         let items = c?.queryItems ?? []
         func value(_ name: String) -> String? { items.first { $0.name.lowercased() == name }?.value }
+        // mlx://store, mlx://install and mlx://apps (the AI App Store, 0.17–0.18) just open the panel since 0.19
+        if action == "invite" {
+            let ref = (value("ref") ?? "").lowercased()
+            return ref.range(of: "^[a-z0-9][a-z0-9-]{0,30}[a-z0-9](\\.mlx)?$", options: .regularExpression) != nil ? .invite(ref) : .show
+        }
+        guard action == "yield" || action == "resume" else { return .show }
         guard value("by")?.lowercased() == harness else { return .ignore }
         if action == "resume" { return .resume }
         return .yield(minutes: YieldState.clampMinutes(value("minutes").flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }))

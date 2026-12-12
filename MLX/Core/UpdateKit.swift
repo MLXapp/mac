@@ -150,6 +150,48 @@ enum UpdateKit {
         return DiskInstallPlan(kind: .fresh, path: at(folder, appFileName), old: nil, previous: nil)
     }
 
+    // MARK: the other MLX apps (0.11: MLX Node installs and updates them from mlx.app's catalog)
+
+    /// The Developer ID requirement an app from the catalog must meet: our team (CCKXS9W488), a Developer ID
+    /// Application certificate and exactly the bundle id the catalog names. Only ids under app.mlx. are installed,
+    /// never MLX Node itself (it updates through `prepare`/`install`) and never a helper inside an app.
+    static func catalogRequirement(bundleID: String) -> String? {
+        guard bundleID.range(of: #"^app\.mlx\.[a-z0-9]+$"#, options: .regularExpression) != nil, bundleID != Self.bundleID else { return nil }
+        return #"anchor apple generic and identifier ""# + bundleID + #"" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "CCKXS9W488""#
+    }
+
+    /// What installing a catalog app does.
+    struct AppInstallPlan: Equatable {
+        enum Kind: Equatable {
+            /// The same or a newer version is already installed at `path`: nothing is copied.
+            case open
+            /// Nothing installed: copy to `path`.
+            case fresh
+            /// An older version at `path` (in a folder that can be written): swap the new one in there.
+            case replace
+        }
+        let kind: Kind
+        let path: String
+        let previous: String?
+    }
+
+    /// Where and how to install `version` of an app whose disk image holds `fileName` ("MLX Trader.app"), never
+    /// downgrading. `found` are the copies with that bundle id already in /Applications or ~/Applications (any file
+    /// name: an older install may still carry an older name). The newest copy found decides; a fresh install goes to
+    /// /Applications, or ~/Applications when /Applications can't be written.
+    static func appInstallPlan(version: String, fileName: String, home: String, found: [(path: String, version: String)], writable: (String) -> Bool) -> AppInstallPlan {
+        let newest = found.max { isNewer($1.version, than: $0.version) }
+        if let n = newest, !isNewer(version, than: n.version) {
+            return AppInstallPlan(kind: .open, path: n.path, previous: n.version)
+        }
+        if let n = newest, writable((n.path as NSString).deletingLastPathComponent) {
+            return AppInstallPlan(kind: .replace, path: n.path, previous: n.version)
+        }
+        let folders = installFolders(home: home)
+        let folder = writable(folders[0]) ? folders[0] : folders[1]
+        return AppInstallPlan(kind: .fresh, path: (folder as NSString).appendingPathComponent(fileName), previous: newest?.version)
+    }
+
     /// "MLX-Node-090.dmg" for 0.9.0, the name CI and mlx.app give the disk image (before 0.9.0: "MLX-084.dmg").
     static func dmgName(_ version: String) -> String {
         "MLX-Node-\(version.filter { $0 != "." }).dmg"
@@ -221,7 +263,7 @@ enum DiskImage {
 
 /// Why an update stopped. The code crosses the XPC connection as an Int.
 struct UpdateFailure: LocalizedError {
-    enum Code: Int { case failed = 1, notWritable = 2, badSignature = 3, notNewer = 4 }
+    enum Code: Int { case failed = 1, notWritable = 2, badSignature = 3, notNewer = 4, running = 5 }
     let code: Code
     let message: String
     init(_ code: Code, _ message: String) {
@@ -248,8 +290,17 @@ struct UpdateFailure: LocalizedError {
     /// calling app has quit. Replies with the installed path, the version that was there before (nil if none), a
     /// code (0 = ok) and a message.
     func installFromDisk(_ source: String, eject: Bool, withReply reply: @escaping (String?, String?, Int, String?) -> Void)
+    /// Install or update one of the other MLX apps from its disk image (0.11+): the app inside must carry our
+    /// Developer ID signature with exactly `bundleID` (`catalogRequirement`), it is copied next to where it goes,
+    /// checked again and moved in (never over the same or a newer version, never while that app is running).
+    /// Replies with the installed path, the version that was there before (nil for a fresh install), a code and a message.
+    func installApp(_ dmg: FileHandle, bundleID: String, withReply reply: @escaping (String?, String?, Int, String?) -> Void)
+    /// Which of these MLX apps are installed in /Applications or ~/Applications, with their paths and versions (0.11+):
+    /// JSON `[{"bundleId", "path", "version"}]`. The sandboxed app can't read ~/Applications itself.
+    func scanApps(_ bundleIDs: [String], withReply reply: @escaping (Data) -> Void)
     /// Remove a prepared copy that won't be installed.
     func discard(_ staged: String, target: String, withReply reply: @escaping () -> Void)
     /// "MLXUpdater 0.9.0 (release)": the service is there and answers this app (the self-test asks).
     func ping(withReply reply: @escaping (String) -> Void)
 }
+

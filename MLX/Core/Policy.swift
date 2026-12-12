@@ -11,8 +11,8 @@ struct Limits: Codable, Equatable {
     /// Work only between these hours (local time). Equal values mean any time.
     var hoursFrom: Int = 0
     var hoursTo: Int = 0
-    /// Work only when plugged in.
-    var onlyOnAC: Bool = true
+    /// Work only when plugged in. Off for new installs since 0.18.3 (6 Nov 2026); Macs set up before keep what they had.
+    var onlyOnAC: Bool = false
     /// Stop when the Mac reports this thermal state or hotter.
     var maxThermal: String = "fair"
     /// The owner paused (or, in manual mode, stopped) MLX from the panel.
@@ -26,7 +26,10 @@ struct Limits: Codable, Equatable {
             // a Mac set up before manual became the default, that never saved its limits, keeps the old 3 minutes
             let existing = UserDefaults.standard.data(forKey: "calibration") != nil || !(UserDefaults.standard.string(forKey: "wallet") ?? "").isEmpty
             var l = Limits()
-            if existing { l.idleMinutes = 3 }
+            if existing {
+                l.idleMinutes = 3
+                l.onlyOnAC = true
+            }
             return l
         }
         return l.clamped()
@@ -42,6 +45,20 @@ struct Limits: Codable, Equatable {
         if !["fair", "serious"].contains(l.maxThermal) { l.maxThermal = "fair" }
         return l
     }
+}
+
+/// Whether this copy of MLX Node started as a new install, decided once on the first launch of 0.18.3 or later and kept.
+/// New installs get the quieter defaults of 6 Nov 2026 (no Lucky Blocks sounds, no update banners, wallet banners on,
+/// "Only when plugged in" off); a Mac set up before keeps the defaults it had.
+enum Install {
+    static let isNew: Bool = {
+        let d = UserDefaults.standard
+        if let saved = d.string(forKey: "install.kind") { return saved == "new" }
+        let existing = d.data(forKey: "calibration") != nil || !(d.string(forKey: "wallet") ?? "").isEmpty
+            || d.data(forKey: Limits.key) != nil || d.object(forKey: "hub.msgRev") != nil
+        d.set(existing ? "existing" : "new", forKey: "install.kind")
+        return !existing
+    }()
 }
 
 /// What the Mac is doing right now, as the scheduler sees it.

@@ -59,6 +59,31 @@ final class Service: NSObject, UpdaterProtocol {
         }
     }
 
+    func installApp(_ dmg: FileHandle, bundleID: String, withReply reply: @escaping (String?, String?, Int, String?) -> Void) {
+        queue.async {
+            do {
+                let done = try Installer.installApp(dmg: dmg, bundleID: bundleID)
+                reply(done.path, done.previous, 0, nil)
+            } catch {
+                let f = Service.failure(error)
+                reply(nil, nil, f.code.rawValue, f.message)
+            }
+        }
+    }
+
+    func scanApps(_ bundleIDs: [String], withReply reply: @escaping (Data) -> Void) {
+        queue.async {
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            var out: [[String: String]] = []
+            for id in bundleIDs.prefix(32) where UpdateKit.catalogRequirement(bundleID: id) != nil {
+                for f in UpdateKit.installFolders(home: home) {
+                    for c in Installer.installed(id, in: f) { out.append(["bundleId": id, "path": c.path, "version": c.version]) }
+                }
+            }
+            reply((try? JSONSerialization.data(withJSONObject: out)) ?? Data("[]".utf8))
+        }
+    }
+
     func discard(_ staged: String, target: String, withReply reply: @escaping () -> Void) {
         queue.async {
             Installer.discard(staged: staged, target: target)

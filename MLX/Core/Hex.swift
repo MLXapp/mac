@@ -2,9 +2,7 @@ import CryptoKit
 import Foundation
 
 extension Data {
-    /// Lowercase hex, as the server expects.
-    var hex: String { map { String(format: "%02x", $0) }.joined() }
-
+    // lowercase hex (`hex`) comes from MLXKit (0.12)
     /// base64url without padding, for links.
     var base64URL: String {
         base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")

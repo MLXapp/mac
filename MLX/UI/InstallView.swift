@@ -18,7 +18,7 @@ final class InstallWindow: NSObject, NSWindowDelegate {
         w.styleMask = [.titled, .closable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
-        w.title = "Install MLX Node"
+        w.title = String(localized: "Install MLX Node")
         w.isMovableByWindowBackground = true
         w.setContentSize(NSSize(width: InstallView.size.width, height: InstallView.size.height))
         w.isReleasedWhenClosed = false
@@ -132,7 +132,7 @@ final class DiskInstaller: ObservableObject {
             Task { @MainActor in
                 if let error {
                     let folder = app.deletingLastPathComponent().path
-                    self.fail("MLX Node is installed in \(folder), but it didn't open (\(error.localizedDescription)). Open it from there.")
+                    self.fail(String(localized: "MLX Node is installed in \(folder), but it didn’t open (\(error.localizedDescription)). Open it from there."))
                     return
                 }
                 NSApp.terminate(nil)
@@ -184,7 +184,7 @@ struct InstallView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 92, maxHeight: 92, alignment: .top)
             Text("Version \(SystemInfo.appVersion)")
-                .font(.caption2)
+                .font(.callout)
                 .foregroundStyle(.tertiary)
                 .padding(.top, 6)
         }
@@ -204,7 +204,7 @@ struct InstallView: View {
                 InstallBar(value: model.progress)
                     .padding(.top, 20)
                 Text(model.state == .opening ? "Opening MLX Node…" : "Installing…")
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .contentTransition(.opacity)
                     .animation(.smooth(duration: 0.3), value: model.state)
@@ -212,7 +212,7 @@ struct InstallView: View {
         case .failed(let message):
             VStack(spacing: 10) {
                 Text(message)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(.red)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)

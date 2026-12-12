@@ -6,6 +6,7 @@ struct FeedbackPanel: View {
     @State private var text = ""
     @State private var diagnostics = true
     @State private var state: String?
+    @State private var thanked = false
     @State private var busy = false
 
     var body: some View {
@@ -21,11 +22,11 @@ struct FeedbackPanel: View {
                 .frame(height: 130)
             Toggle(isOn: $diagnostics) {
                 Text("Include diagnostics: app, macOS, chip, memory, temperature and recent stop times. Never prompts, outputs or files.")
-                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             .toggleStyle(.checkbox)
             if let state {
-                Text(state).font(.caption).foregroundStyle(state.hasPrefix("Thanks") ? .green : .red).transition(.opacity)
+                Text(state).font(.callout).foregroundStyle(thanked ? .green : .red).transition(.opacity)
             }
             PrimaryButton(title: busy ? "Sending…" : "Send", disabled: busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, action: send)
         }
@@ -38,8 +39,9 @@ struct FeedbackPanel: View {
         Task {
             let e = await m.sendFeedback(text, diagnostics: diagnostics)
             busy = false
-            if let e { state = e } else {
-                state = "Thanks! We read every note."
+            if let e { thanked = false; state = e } else {
+                thanked = true
+                state = String(localized: "Thanks! We read every note.")
                 text = ""
                 try? await Task.sleep(for: .seconds(1.2))
                 m.go(.settings)

@@ -1,51 +1,6 @@
 import Foundation
 
-/// The JSON the server signs and verifies: object keys sorted, no spaces, strings escaped exactly
-/// like JavaScript's JSON.stringify (lib/chain/crypto.ts `canonical`). Only what the app signs.
-indirect enum Canon {
-    case string(String)
-    case int(Int)
-    case bool(Bool)
-    case null
-    case object([String: Canon])
-    case array([Canon])
-
-    var json: String {
-        switch self {
-        case .string(let s): return Canon.quote(s)
-        case .int(let i): return String(i)
-        case .bool(let b): return b ? "true" : "false"
-        case .null: return "null"
-        case .array(let a): return "[" + a.map(\.json).joined(separator: ",") + "]"
-        case .object(let o):
-            // JavaScript sorts keys by UTF-16 code units
-            let keys = o.keys.sorted { Array($0.utf16).lexicographicallyPrecedes(Array($1.utf16)) }
-            return "{" + keys.map { Canon.quote($0) + ":" + o[$0]!.json }.joined(separator: ",") + "}"
-        }
-    }
-
-    static func quote(_ s: String) -> String {
-        var out = "\""
-        for u in s.unicodeScalars {
-            switch u {
-            case "\"": out += "\\\""
-            case "\\": out += "\\\\"
-            case "\u{08}": out += "\\b"
-            case "\u{0C}": out += "\\f"
-            case "\n": out += "\\n"
-            case "\r": out += "\\r"
-            case "\t": out += "\\t"
-            default:
-                if u.value < 0x20 {
-                    out += String(format: "\\u%04x", u.value)
-                } else {
-                    out.unicodeScalars.append(u)
-                }
-            }
-        }
-        return out + "\""
-    }
-}
+// Canonical JSON (`Canon`) comes from MLXKit (0.12).
 
 enum Signing {
     /// An open link request: the owner approves it from whichever wallet they sign in to.

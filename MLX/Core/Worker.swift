@@ -17,8 +17,12 @@ actor Worker {
         let ttftMs: Int
         let ms: Int
         let stop: String  // stop, length, cancelled
+        /// The commitment to this run's hidden states (MLX Node 0.10), when the model recorded them.
+        var committed: Committed? = nil
         var outHash: String { sha256Hex(tokens.map(String.init).joined(separator: ",")) }
     }
+
+    private static var registered = false
 
     /// Can this Mac join a Thunderbolt 5 pod: MLX's JACCL backend over the RDMA driver of macOS 26.2+.
     static var podReady: (jaccl: Bool, rdma: Bool) {
@@ -46,6 +50,11 @@ actor Worker {
     func load(_ id: String, progress: @escaping @Sendable (Double) -> Void) async throws {
         if loaded == id, context != nil { return }
         unload()
+        // commit-then-open: Qwen2 loads as MLX Node's recording copy of the library's model (CommittedQwen2.swift)
+        if !Self.registered {
+            await CQwen2Model.register()
+            Self.registered = true
+        }
         let ctx = try await LLMModelFactory.shared.load(
             from: #hubDownloader(),
             using: #huggingFaceTokenizerLoader(),
@@ -68,6 +77,9 @@ actor Worker {
         let started = Date()
         let input = try await ctx.processor.prepare(input: UserInput(prompt: prompt))
         let params = GenerateParameters(maxTokens: maxTokens, temperature: 0)
+        let promptCount = input.text.tokens.size
+        let layers = (ctx.model as? CQwen2Model)?.layerCount
+        if layers != nil { CommitRecorder.shared.start() }
         let (stream, task) = try generateTokensTask(input: input, parameters: params, context: ctx)
         var ids: [Int] = []
         var info: GenerateCompletionInfo?
@@ -87,6 +99,7 @@ actor Worker {
             task.cancel()
         }
         await task.value
+        let committed = layers.flatMap { CommitRecorder.shared.finish(prompt: promptCount, steps: ids.count - 1, layers: $0) }
         Memory.clearCache()
         let stop: String
         switch info?.stopReason {
@@ -98,6 +111,7 @@ actor Worker {
         return Output(
             tokens: ids, text: String(text.prefix(600)), promptTokens: info?.promptTokenCount ?? 0,
             tokPerSec: info?.tokensPerSecond ?? 0, ttftMs: Int((info?.promptTime ?? 0) * 1000), ms: Int(Date().timeIntervalSince(started) * 1000),
-            stop: Task.isCancelled ? "cancelled" : stop)
+            stop: Task.isCancelled ? "cancelled" : stop,
+            committed: Task.isCancelled ? nil : committed)
     }
 }

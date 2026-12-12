@@ -40,8 +40,8 @@ final class KeyTests: XCTestCase {
         let sig = try k.sign("hello")
         XCTAssertEqual(sig.count, 128)
         // what the server does: P-256 verify over SHA-256 of the message, raw r||s
-        let pub = try P256.Signing.PublicKey(compressedRepresentation: Data(hex: k.publicKeyHex))
-        let s = try P256.Signing.ECDSASignature(rawRepresentation: Data(hex: sig))
+        let pub = try P256.Signing.PublicKey(compressedRepresentation: Data(testHex: k.publicKeyHex))
+        let s = try P256.Signing.ECDSASignature(rawRepresentation: Data(testHex: sig))
         XCTAssertTrue(pub.isValidSignature(s, for: Data("hello".utf8)))
         XCTAssertFalse(pub.isValidSignature(s, for: Data("hellO".utf8)))
     }
@@ -67,10 +67,12 @@ final class PolicyTests: XCTestCase {
     func testBatteryAndHeatAndPause() {
         var c = ok
         c.onAC = false
-        XCTAssertEqual(Policy.readiness(c, Limits()).reason, "Waiting for power")
+        // new installs work on battery (0.18.3); "Only when plugged in" waits for power
+        XCTAssertFalse(Limits().onlyOnAC)
+        XCTAssertTrue(Policy.readiness(c, Limits()).ok)
         var l = Limits()
-        l.onlyOnAC = false
-        XCTAssertTrue(Policy.readiness(c, l).ok)
+        l.onlyOnAC = true
+        XCTAssertEqual(Policy.readiness(c, l).reason, "Waiting for power")
         c = ok
         c.thermal = "serious"
         XCTAssertFalse(Policy.readiness(c, Limits()).ok)
@@ -132,7 +134,7 @@ final class PolicyTests: XCTestCase {
 }
 
 extension Data {
-    init(hex: String) {
+    init(testHex hex: String) {
         var d = Data()
         var i = hex.startIndex
         while i < hex.endIndex {

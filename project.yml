@@ -7,8 +7,8 @@ options:
   developmentLanguage: en
 settings:
   base:
-    MARKETING_VERSION: "0.9.8"
-    CURRENT_PROJECT_VERSION: "24"
+    MARKETING_VERSION: "0.19.3"
+    CURRENT_PROJECT_VERSION: "50"
     SWIFT_VERSION: "5.0"
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: NO
@@ -23,6 +23,9 @@ packages:
   swift-transformers:
     url: https://github.com/huggingface/swift-transformers
     from: 1.3.0
+  # keys, the shared MLX wallet, passkeys, canonical JSON and signing, shared with MLX Trader (0.12; brings swift-secp256k1 0.24.0)
+  MLXKit:
+    path: MLXKit
 targets:
   MLXApp:
     type: application
@@ -40,6 +43,7 @@ targets:
         product: HuggingFace
       - package: swift-transformers
         product: Tokenizers
+      - package: MLXKit
       # the installer service (Contents/XPCServices/MLXUpdater.xpc): not sandboxed, only reachable by MLX Node
       - target: MLXUpdater
         embed: true
@@ -48,6 +52,10 @@ targets:
       properties:
         CFBundleDisplayName: MLX Node
         CFBundleName: MLX Node
+        # MLX Node speaks the site's 31 languages (0.13; lib/i18n/config.ts LOCALES as Apple codes), from the String
+        # Catalog MLX/Localizable.xcstrings (built by scripts/mac/build-strings.mjs)
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations: [en, zh-Hans, zh-Hant, hi, es, ar, bn, pt, ru, ja, de, fr, ur, id, tr, vi, ko, it, fa, th, pl, uk, nl, ms, fil, sw, ta, te, mr, gu, el]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.utilities
@@ -124,7 +132,13 @@ targets:
       - path: MLX/Core/LiveStats.swift
       - path: MLX/Core/UpdateKit.swift
       - path: MLX/Core/Yield.swift
+      - path: MLX/Core/PanelMemory.swift
       - path: MLX/Core/TLog.swift
+      - path: MLX/Core/Untrusted.swift
+      - path: MLX/Core/Commit.swift
+      - path: MLX/Core/Kit.swift
+    dependencies:
+      - package: MLXKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.mlx.mac.tests

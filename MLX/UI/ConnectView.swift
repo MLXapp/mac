@@ -23,27 +23,25 @@ struct ConnectBody: View {
                     Text("Waiting for your wallet").font(.system(size: 15, weight: .semibold))
                 }
                 .padding(.top, 2)
-                Text(m.connectInBrowser ? "Sign in to your wallet in the browser (or create one), confirm it's you, then approve this Mac. This updates by itself." : "Sign in to your wallet (or create one), confirm it's you, then approve this Mac. This updates by itself.")
+                Text(m.connectInBrowser ? "Sign in to your wallet in the browser (or create one), confirm it's you, then approve this Mac. This updates by itself." : "Confirm with Touch ID or your Mac's password to link this Mac to \(NativeWallet.shared.name ?? String(localized: "your wallet")).")
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 if m.connectInBrowser {
                     PrimaryButton(title: "Open the browser again") { m.connect(inBrowser: true) }
-                } else {
-                    PrimaryButton(title: "Open the wallet") { m.openWallet(load: false) }
                 }
-                Button("Cancel") { m.cancelConnect() }.buttonStyle(.link).font(.caption)
+                Button("Cancel") { m.cancelConnect() }.buttonStyle(.link).font(.callout)
             default:
                 MacCard()
                 Text(changing ? "Connect to another wallet" : "Connect your wallet")
                     .font(.system(size: 19, weight: .bold)).multilineTextAlignment(.center)
-                Text(changing
-                     ? "The wallet opens right here. Sign in to the wallet this Mac should work for and approve it. It moves from \(m.account ?? "the current wallet")."
-                     : "Your MLX wallet opens right here. Sign in, or create a wallet in a minute, then approve this Mac. Your keys never leave your devices.")
+                Text(NativeWallet.shared.hasWallet
+                     ? (changing ? "Link this Mac to \(NativeWallet.shared.name ?? String(localized: "the wallet on this Mac")) with Touch ID. It moves from \(m.account ?? String(localized: "the current wallet"))." : "Link this Mac to \(NativeWallet.shared.name ?? String(localized: "your wallet")) with Touch ID.")
+                     : (changing ? "Sign in here to the wallet this Mac should work for. It moves from \(m.account ?? String(localized: "the current wallet"))." : "Create a wallet in a minute, or sign in with your passkey or 24 words, right here. Your keys never leave your devices."))
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 if case .failed(let why) = m.connectState {
-                    Text(why).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
+                    Text(why).font(.callout).foregroundStyle(.red).multilineTextAlignment(.center)
                 }
-                PrimaryButton(title: "Connect") { m.connect() }
-                Button("Use my browser instead") { m.connect(inBrowser: true) }.buttonStyle(.link).font(.caption)
+                PrimaryButton(title: NativeWallet.shared.hasWallet ? "Link to \(NativeWallet.shared.name ?? String(localized: "my wallet"))" : "Connect") { m.connect() }
+                Button("Use my browser instead") { m.connect(inBrowser: true) }.buttonStyle(.link).font(.callout)
             }
         }
         .animation(.smooth(duration: 0.35), value: m.connectState)
@@ -76,7 +74,7 @@ struct InvitePanel: View {
             if let current = m.currentInvite {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Current code").font(.caption).foregroundStyle(.secondary)
+                        Text("Current code").font(.callout).foregroundStyle(.secondary)
                         Text(current).font(.system(size: 15, weight: .semibold, design: .monospaced)).textSelection(.enabled)
                     }
                     Spacer()
@@ -86,12 +84,12 @@ struct InvitePanel: View {
                 .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             Text(m.currentInvite == nil ? "Enter your invite code to get test jobs." : "Use a different code").font(.callout).foregroundStyle(.secondary)
-            TextField("MLX-XXXX-XXXX", text: $code)
+            TextField("MLX-XXXX-XXXX" as String, text: $code)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))
                 .onSubmit(save)
-            if let error { Text(error).font(.caption).foregroundStyle(.red).transition(.opacity) }
-            if saved { Label("Code saved", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green).transition(.opacity) }
+            if let error { Text(error).font(.callout).foregroundStyle(.red).transition(.opacity) }
+            if saved { Label("Code saved", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green).transition(.opacity) }
             PrimaryButton(title: busy ? "Checking…" : "Save code", disabled: busy || code.count < 8, action: save)
         }
         .padding(16)

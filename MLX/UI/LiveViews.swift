@@ -10,28 +10,28 @@ struct LivePanel: View {
 
     private var phaseLine: String {
         switch live.phase {
-        case .generating: return "Generating"
+        case .generating: return String(localized: "Generating")
         // on a dedicated seat the next job's prefill and the hand-over between jobs are part of the same steady run
-        case .prefill: return live.steady ? "Generating" : "Prefill"
-        case .idle: return live.active ? "Generating" : idleLine
+        case .prefill: return live.steady ? String(localized: "Generating") : String(localized: "Prefill")
+        case .idle: return live.active ? String(localized: "Generating") : idleLine
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(Int(live.shown.rounded()))")
+                Text(verbatim: "\(Int(live.shown.rounded()))")
                     .font(.system(size: 34, weight: .semibold, design: .monospaced))
                     .foregroundStyle(live.active || live.shown > 0 ? Color.primary : Color.secondary)
                     .contentTransition(.numericText(value: live.shown))
                     .animation(.smooth(duration: 0.3), value: Int(live.shown.rounded()))
-                Text("tok/s")
+                Text(verbatim: "tok/s")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
             Text([model, phaseLine].compactMap { $0 }.joined(separator: " · "))
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .contentTransition(.opacity)

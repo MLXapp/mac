@@ -131,11 +131,11 @@ final class Updater: ObservableObject {
                 // the file at `tmp` is gone once this returns, so it's moved here
                 do {
                     if let error { throw error }
-                    guard let tmp, let http = response as? HTTPURLResponse else { throw UpdateFailure(.failed, "mlx.app didn't answer.") }
-                    guard http.statusCode == 200 else { throw UpdateFailure(.failed, "mlx.app answered \(http.statusCode).") }
+                    guard let tmp, let http = response as? HTTPURLResponse else { throw UpdateFailure(.failed, String(localized: "mlx.app didn't answer.")) }
+                    guard http.statusCode == 200 else { throw UpdateFailure(.failed, String(localized: "mlx.app answered \(http.statusCode).")) }
                     // no public build right now: mlx.app sends its download page instead of a disk image
                     if http.mimeType?.hasPrefix("text/") == true {
-                        throw UpdateFailure(.failed, "There's no public download right now. Try again in a little while.")
+                        throw UpdateFailure(.failed, String(localized: "There's no public download right now. Try again in a little while."))
                     }
                     try? FileManager.default.removeItem(at: dest)
                     try FileManager.default.moveItem(at: tmp, to: dest)
@@ -178,10 +178,10 @@ final class Updater: ObservableObject {
     /// checks write access itself).
     static func cannotReplace(_ app: URL) -> String? {
         if app.path.contains("/AppTranslocation/") {
-            return "MLX Node is running from a temporary copy macOS made of it, so it can't replace itself."
+            return String(localized: "MLX Node is running from a temporary copy macOS made of it, so it can't replace itself.")
         }
         if (try? app.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true {
-            return "MLX Node is running from its disk image, so it can't replace itself."
+            return String(localized: "MLX Node is running from its disk image, so it can't replace itself.")
         }
         return nil
     }
@@ -205,9 +205,9 @@ final class Updater: ObservableObject {
         }
         NSWorkspace.shared.open(dest)
         // an install from before 0.9.0 is called MLX.app; the disk image now holds MLX Node.app, so the old copy stays
-        let old = Bundle.main.bundleURL.lastPathComponent == UpdateKit.legacyAppFileName ? " You can move the old MLX to the Trash." : ""
+        let old = Bundle.main.bundleURL.lastPathComponent == UpdateKit.legacyAppFileName ? " " + String(localized: "You can move the old MLX to the Trash.") : ""
         // from 0.9.8 the disk image has no Applications shortcut: MLX Node opened from it installs itself
-        state = .manual("\(why) The new version is open in Finder: open MLX Node there and press Install.\(old)")
+        state = .manual(String(localized: "\(why) The new version is open in Finder: open MLX Node there and press Install.") + old)
     }
 
     // MARK: restart
@@ -304,8 +304,8 @@ final class Updater: ObservableObject {
     private static func describe(_ error: Error) -> String {
         if let u = error as? URLError {
             switch u.code {
-            case .notConnectedToInternet, .networkConnectionLost: return "No internet connection. Try again when you're online."
-            case .timedOut: return "The download timed out. Try again."
+            case .notConnectedToInternet, .networkConnectionLost: return String(localized: "No internet connection. Try again when you're online.")
+            case .timedOut: return String(localized: "The download timed out. Try again.")
             default: break
             }
         }
@@ -336,7 +336,7 @@ final class UpdaterClient {
                 if once.claim() { cont.resume(throwing: Self.unreachable(e)) }
             } as? UpdaterProtocol
             guard let proxy else {
-                if once.claim() { cont.resume(throwing: UpdateFailure(.failed, "MLX Node couldn't start its installer.")) }
+                if once.claim() { cont.resume(throwing: UpdateFailure(.failed, String(localized: "MLX Node couldn't start its installer."))) }
                 return
             }
             proxy.prepare(handle, target: target) { staged, version, code, message in
@@ -344,7 +344,7 @@ final class UpdaterClient {
                 if code == 0, let staged, let version {
                     cont.resume(returning: (staged, version))
                 } else {
-                    cont.resume(throwing: UpdateFailure(UpdateFailure.Code(rawValue: code) ?? .failed, message ?? "The update didn't install."))
+                    cont.resume(throwing: UpdateFailure(UpdateFailure.Code(rawValue: code) ?? .failed, message ?? String(localized: "The update didn't install.")))
                 }
             }
         }
@@ -357,7 +357,7 @@ final class UpdaterClient {
                 if once.claim() { cont.resume(throwing: Self.unreachable(e)) }
             } as? UpdaterProtocol
             guard let proxy else {
-                if once.claim() { cont.resume(throwing: UpdateFailure(.failed, "MLX Node couldn't start its installer.")) }
+                if once.claim() { cont.resume(throwing: UpdateFailure(.failed, String(localized: "MLX Node couldn't start its installer."))) }
                 return
             }
             proxy.install(staged, target: target) { code, message in
@@ -365,7 +365,7 @@ final class UpdaterClient {
                 if code == 0 {
                     cont.resume()
                 } else {
-                    cont.resume(throwing: UpdateFailure(UpdateFailure.Code(rawValue: code) ?? .failed, message ?? "The update didn't install."))
+                    cont.resume(throwing: UpdateFailure(UpdateFailure.Code(rawValue: code) ?? .failed, message ?? String(localized: "The update didn't install.")))
                 }
             }
         }
@@ -380,7 +380,7 @@ final class UpdaterClient {
                 if once.claim() { cont.resume(throwing: Self.unreachable(e)) }
             } as? UpdaterProtocol
             guard let proxy else {
-                if once.claim() { cont.resume(throwing: UpdateFailure(.failed, "MLX Node couldn't start its installer.")) }
+                if once.claim() { cont.resume(throwing: UpdateFailure(.failed, String(localized: "MLX Node couldn't start its installer."))) }
                 return
             }
             proxy.installFromDisk(source, eject: eject) { path, previous, code, message in
@@ -388,9 +388,59 @@ final class UpdaterClient {
                 if code == 0, let path {
                     cont.resume(returning: (path, previous))
                 } else {
-                    cont.resume(throwing: UpdateFailure(UpdateFailure.Code(rawValue: code) ?? .failed, message ?? "MLX Node wasn't installed."))
+                    cont.resume(throwing: UpdateFailure(UpdateFailure.Code(rawValue: code) ?? .failed, message ?? String(localized: "MLX Node wasn't installed.")))
                 }
             }
+        }
+    }
+
+    /// Install or update one of the other MLX apps from its disk image (0.11): its installed path and the version that
+    /// was there before (nil for a fresh install; the same as the download's when it was already up to date).
+    func installApp(dmg: URL, bundleID: String) async throws -> (path: String, previous: String?) {
+        let handle = try FileHandle(forReadingFrom: dmg)
+        defer { try? handle.close() }
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(path: String, previous: String?), Error>) in
+            let once = Once()
+            let proxy = connection.remoteObjectProxyWithErrorHandler { e in
+                if once.claim() { cont.resume(throwing: Self.unreachable(e)) }
+            } as? UpdaterProtocol
+            guard let proxy else {
+                if once.claim() { cont.resume(throwing: UpdateFailure(.failed, String(localized: "MLX Node couldn't start its installer."))) }
+                return
+            }
+            proxy.installApp(handle, bundleID: bundleID) { path, previous, code, message in
+                guard once.claim() else { return }
+                if code == 0, let path {
+                    cont.resume(returning: (path, previous))
+                } else {
+                    cont.resume(throwing: UpdateFailure(UpdateFailure.Code(rawValue: code) ?? .failed, message ?? String(localized: "The app wasn't installed.")))
+                }
+            }
+        }
+    }
+
+    /// The installed copies of these MLX apps (0.11), or [] if the service doesn't answer within `seconds`.
+    func scanApps(_ bundleIDs: [String], seconds: Double = 10) async -> [(bundleId: String, path: String, version: String)] {
+        let data: Data? = await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+            let once = Once()
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                if once.claim() { cont.resume(returning: nil) }
+            }
+            let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
+                if once.claim() { cont.resume(returning: nil) }
+            } as? UpdaterProtocol
+            guard let proxy else {
+                if once.claim() { cont.resume(returning: nil) }
+                return
+            }
+            proxy.scanApps(bundleIDs) { d in
+                if once.claim() { cont.resume(returning: d) }
+            }
+        }
+        guard let data, let list = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] else { return [] }
+        return list.compactMap { d in
+            guard let b = d["bundleId"], let p = d["path"], let v = d["version"] else { return nil }
+            return (b, p, v)
         }
     }
 
@@ -452,7 +502,7 @@ final class UpdaterClient {
     }
 
     private static func unreachable(_ e: Error) -> UpdateFailure {
-        UpdateFailure(.failed, "MLX Node's installer stopped answering (\(e.localizedDescription)).")
+        UpdateFailure(.failed, String(localized: "MLX Node's installer stopped answering (\(e.localizedDescription))."))
     }
 }
 

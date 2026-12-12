@@ -1,0 +1,2 @@
+Each finished job now brings the next one with it, so your Mac waits less between jobs.
+The panel is simpler: Now (what your Mac is running and how fast), Done (today's jobs and the last ones, each checked against other Macs) and Mined (today and locked).

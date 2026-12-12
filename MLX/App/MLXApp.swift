@@ -42,8 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingShow = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // decide "new install or not" before anything (setup, calibration) writes the markers it reads
+        _ = Install.isNew
         if CommandLine.arguments.contains("--selftest-install") {
             Task { exit(await SelfTest.install()) }
+            return
+        }
+        if CommandLine.arguments.contains("--selftest-tour") {
+            Task { @MainActor in exit(await SelfTest.tour()) }
             return
         }
         if CommandLine.arguments.contains("--selftest") {
@@ -78,6 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 m.openWallet()
                 p?.show()
             }
+            WalletNews.shared.onOpenInbox = { [weak p] _ in
+                // MLX Node's own notices open its notification centre
+                m.go(.inbox)
+                p?.show()
+            }
             m.start()
             if updated { m.updater.showUpdated(SystemInfo.appVersion) }
             // first run (or not finished setting up): open the panel on the setup steps; after an update, back
@@ -88,8 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// mlx:// links. MLX Harness asks MLX Node to step aside while it runs a model (`mlx://yield?by=harness&minutes=N`)
-    /// and to carry on (`mlx://resume?by=harness`); those never open the panel. Any other link shows the panel.
+    /// mlx:// links. Another app that runs a model on this Mac asks MLX Node to step aside (`mlx://yield?by=harness&minutes=N`)
+    /// and to carry on (`mlx://resume?by=harness`); those never open the panel. Any other link shows the panel (mlx://store
+    /// and mlx://install too: 0.19 has no store window, `LinkCommand.parse`).
     /// Any app on this Mac can open these links: the 1…60 minute clamp and the yield ending on its own bound what one
     /// can do, and the owner's own pause is never touched (`LinkCommand`, `YieldState`).
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -101,6 +113,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .yield(let minutes): AppModel.shared.yieldForHarness(minutes: minutes)
                 case .resume: AppModel.shared.endYield()
                 case .ignore: break
+                case .invite(let ref):
+                    NativeWallet.setPendingInviter(ref)
+                    show = true
                 case .show: show = true
                 }
             }
@@ -152,8 +167,11 @@ final class PanelController: NSObject, NSPopoverDelegate {
         let host = NSHostingController(rootView: PanelView().environmentObject(model))
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
-        popover.behavior = .transient
+        // stays open while you work in other apps (0.14.2): it closes from the ✕ on its main page or the menu bar icon
+        popover.behavior = .applicationDefined
         popover.animates = true
+        // the panel's tint reaches under the arrow too (0.18.1; content keeps clear of the arrow by its safe area)
+        popover.hasFullSizeContent = true
         popover.delegate = self
         if let b = item.button {
             b.image = BrandMark.menuIcon(mining: false)
@@ -161,23 +179,27 @@ final class PanelController: NSObject, NSPopoverDelegate {
             b.target = self
             b.action = #selector(toggle)
         }
-        // a passkey prompt is up: keep the panel open under it, then close on outside clicks again
-        WalletBrowser.shared.$authActive
-            .removeDuplicates()
-            .sink { [weak self] on in self?.popover.behavior = on ? .applicationDefined : .transient }
-            .store(in: &bag)
+        model.closePanel = { [weak self] in self?.close() }
         // filled orange while the Mac mines (the same states the network counts as eligible: working, or ready and
-        // waiting for the next job); the plain template otherwise. Fades between the two instead of jumping.
-        model.objectWillChange
+        // waiting for the next job); the plain template otherwise. A red dot for updates, a blue one for something new
+        // (Hub, 0.11). Fades between states instead of jumping.
+        let hub = Hub.shared
+        Publishers.Merge(model.objectWillChange.map { _ in () }, hub.objectWillChange.map { _ in () })
             .debounce(for: .milliseconds(80), scheduler: RunLoop.main)
-            .map { _ in model.isMining }
-            .prepend(false)
+            .map { _ in IconState(mining: model.isMining, dot: hub.red ? .red : hub.blue ? .blue : nil) }
+            .prepend(IconState(mining: false, dot: nil))
             .removeDuplicates()
-            .sink { [weak self] mining in self?.setIcon(mining: mining) }
+            .sink { [weak self] s in self?.setIcon(s) }
             .store(in: &bag)
     }
 
-    private func setIcon(mining: Bool) {
+    private struct IconState: Equatable {
+        enum Dot { case red, blue }
+        let mining: Bool
+        let dot: Dot?
+    }
+
+    private func setIcon(_ s: IconState) {
         guard let b = item.button else { return }
         b.wantsLayer = true
         let fade = CATransition()
@@ -185,25 +207,42 @@ final class PanelController: NSObject, NSPopoverDelegate {
         fade.duration = 0.35
         fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         b.layer?.add(fade, forKey: "icon")
-        b.image = BrandMark.menuIcon(mining: mining)
+        let dot: NSColor? = switch s.dot {
+        case .red?: .systemRed
+        case .blue?: .systemBlue
+        case nil: nil
+        }
+        b.image = BrandMark.menuIcon(mining: s.mining, dot: dot)
+        b.setAccessibilityLabel(s.dot == .red ? String(localized: "MLX Node, update available") : s.dot == .blue ? String(localized: "MLX Node, something new") : "MLX Node")
     }
 
     @objc private func toggle() {
-        popover.isShown ? popover.performClose(nil) : show()
+        popover.isShown ? close() : show()
+    }
+
+    func close() {
+        guard popover.isShown else { return }
+        popover.performClose(nil)
     }
 
     func show() {
         guard let b = item.button, !popover.isShown else { return }
+        AppModel.shared.panelOpen = true
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
-        // typing goes to the wallet when it's the screen on show
-        if AppModel.shared.screen == .wallet { popover.contentViewController?.view.window?.makeFirstResponder(WalletBrowser.shared.view) }
     }
 
     func popoverDidClose(_ notification: Notification) {
-        // back to the main screen next time, unless setup is still in progress
+        // the panel opens again where it was left (0.14.3); only the 24 words close with it, since they always ask again
         let m = AppModel.shared
-        if m.screen == .feedback || m.screen == .settings || m.screen == .upgrade { m.go(.home) }
+        m.panelOpen = false
+        if m.screen == .wallet, NativeWallet.shared.path.last == .phrase { NativeWallet.shared.pop() }
+        // an automatic update of MLX Node waits until the panel is closed
+        m.autoUpdateNode()
     }
+
+    // MARK: detaching (drag the panel off the menu bar: a small floating window, for a deposit that takes a while)
+
+    func popoverShouldDetach(_ popover: NSPopover) -> Bool { true }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import ServiceManagement
 import SwiftUI
@@ -24,11 +25,16 @@ final class AppModel: ObservableObject {
         let tokPerSec: Double
         let stop: String
         let at: Date
+        /// mlx.app's verdict on this answer (0.19): true matched other Macs', false didn't, nil not compared (yet).
+        var checked: Bool? = nil
+
+        /// "Check job" for the network's own known-answer stream, "Paid job" for a Compute API request.
+        var kind: String { job.hasPrefix("paid-") ? String(localized: "Paid job") : String(localized: "Check job") }
     }
     struct Calibration: Codable, Equatable { let tokPerSec: Double; let model: String; let at: Date }
 
     /// What the panel shows. Everything lives in the one panel under the menu bar icon.
-    enum Screen: Hashable { case home, settings, feedback, connect, invite, wallet, upgrade }
+    enum Screen: Hashable { case home, settings, feedback, connect, invite, wallet, upgrade, inbox }
     /// First-run steps, shown in the panel until the Mac is set up.
     enum SetupStep: Int, CaseIterable { case welcome, invite, connect, limits, measure, done }
     /// Connecting this Mac to a wallet in the browser.
@@ -51,6 +57,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var phase: Phase = .starting
     @Published private(set) var activity: Activity = .waiting("Starting…")
     @Published private(set) var account: String?
+    /// The wallet this Mac works for changed without a connect started here: shown once in the panel ("Now linked to
+    /// …", with the time) until the owner dismisses it or connects again, so a takeover can't go unnoticed.
+    @Published private(set) var relinked: Relink? = Relink.load()
     @Published private(set) var jobsAllowed = false
     @Published private(set) var latest: HelloReply.Latest?
     /// MLX this Mac's wallet has earned for compute (from the last heartbeat).
@@ -66,6 +75,10 @@ final class AppModel: ObservableObject {
     /// mlx.app gives this Mac (a free seat) AI jobs now and then and said when to ask again: until then the Mac is ready
     /// and waiting, which the network counts as mining, and the panel says "Waiting for the next AI job".
     @Published private(set) var waitingForJob = false
+    /// The home page's two disclosures (0.18.1): this Mac's seat under the Mac line, today's numbers under the status
+    /// pill. Closed at launch, kept while MLX Node runs.
+    @Published var homeMacOpen = false
+    @Published var homeStatsOpen = false
     /// Live speed, samples and token count for the menu, published apart so they don't redraw everything.
     let live = LiveStats()
     @Published var limits: Limits = .load() {
@@ -100,6 +113,11 @@ final class AppModel: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var calibrationSpec: CalibrationSpec?
     private var noJobsUntil = Date.distantPast
+    /// Commit-then-open (0.10): the slice mlx.app asked for, sent with the next job request (no extra round trip).
+    private var pendingOpen: OpenBody?
+    /// 0.19.3: the next job, which came with the last result's reply. Used if the Mac asks within a minute; after a
+    /// longer pause it asks /api/worker/job again (mlx.app hands the job out again either way).
+    private var queuedJob: (reply: JobReply, at: Date)?
     /// What the panel says while there's no job and none is asked for (mlx.app's reason, without its full stop).
     private var noJobsReason = "No work right now"
     /// Seconds between heartbeats: mlx.app's `next` (10 s while commands from the phone are waiting), 10 to 120.
@@ -109,6 +127,8 @@ final class AppModel: ObservableObject {
     private var lastHello = Date.distantPast
     /// Commands from the phone carried out but not yet acknowledged to mlx.app.
     private var acks: [String] = []
+    /// Saves the panel's place as it changes (0.14.3, `PanelMemory`).
+    private var placeSink: AnyCancellable?
 
     var deviceID: String { key?.publicKeyHex ?? "" }
     var isBeta: Bool { true }
@@ -117,30 +137,20 @@ final class AppModel: ObservableObject {
 
     func start() {
         guard key == nil else { return }
-        guard SystemInfo.isAppleSilicon else {
-            phase = .failed("MLX Node needs a Mac with Apple Silicon (M1 or later).")
-            return
-        }
-        do {
-            let k = try DeviceKey.loadOrCreate()
-            key = k
-            api = API(key: k)
-        } catch {
-            phase = .failed(error.localizedDescription)
-            return
-        }
+        guard openKey() else { return }
         if let d = UserDefaults.standard.data(forKey: "recent"), let r = try? JSONDecoder().decode([Recent].self, from: d) { recent = r }
         if let d = UserDefaults.standard.data(forKey: "calibration"), let c = try? JSONDecoder().decode(Calibration.self, from: d) { calibration = c }
         stopTimes = UserDefaults.standard.array(forKey: "stops") as? [Int] ?? []
-        let wallet = WalletBrowser.shared
-        wallet.onLinkThisMac = { [weak self] in self?.connect() }
         Task {
             await refreshPhase()
             await heartbeat()
             if phase != .ready {
                 setupStep = .welcome
                 setupOpen = true
+            } else {
+                restorePanelPlace()
             }
+            placeSink = rememberPanelPlace()
         }
         // after sleep the next heartbeat (and a newer version, if there is one) shouldn't wait for the minute
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -152,7 +162,7 @@ final class AppModel: ObservableObject {
                     try? await Task.sleep(for: .seconds(self?.helloEvery ?? 60))
                     await self?.heartbeat()
                     // wallet news for the wallet open in the panel, else the one this Mac works for
-                    await WalletNews.shared.check(account: WalletBrowser.shared.account ?? self?.account)
+                    await WalletNews.shared.check(account: NativeWallet.shared.name ?? self?.account)
                     // witness the MLX ledger: check the newest checkpoint and cosign it (every ten minutes)
                     if let api = self?.api { await Witness.shared.tick(api: api) }
                 }
@@ -175,24 +185,56 @@ final class AppModel: ObservableObject {
         ]
     }
 
+    /// This Mac's device key and the API that signs with it. On failure the phase says why: the setup screen shows it
+    /// with Try again (0.16.1; before, a Mac whose key couldn't be opened sat on Connect with a button that did nothing).
+    private func openKey() -> Bool {
+        guard SystemInfo.isAppleSilicon else {
+            phase = .failed(String(localized: "MLX Node needs a Mac with Apple Silicon (M1 or later)."))
+            return false
+        }
+        do {
+            let k = try DeviceKey.loadOrCreate()
+            key = k
+            api = API(key: k)
+            return true
+        } catch {
+            phase = .failed(error.localizedDescription)
+            return false
+        }
+    }
+
+    /// Start again after a failed start (the setup screen's Try again, or Connect while nothing could start).
+    func retryStart() {
+        guard key == nil else { return }
+        phase = .starting
+        start()
+    }
+
     func refreshPhase() async {
         guard let api else { return }
         // since the public release no invite is needed: a Mac works once it's linked to a wallet
         do {
             let o = try await api.owner()
             online = true
+            noteAccount(o.account)
             account = o.account
             phase = o.linked ? .ready : .needsLink
         } catch {
             online = false
-            if phase == .starting { phase = account == nil ? .needsLink : .ready }
+            if phase == .starting {
+                // offline at launch (a restart before Wi-Fi is up): a Mac that knew its wallet carries on as linked and
+                // the next heartbeat that reaches mlx.app confirms it (or sends it to Connect if it was unlinked since).
+                // Before 0.18.3 it opened the setup at Welcome, so the owner linked the Mac all over again.
+                if account == nil, !walletName.isEmpty { account = walletName }
+                phase = account == nil ? .needsLink : .ready
+            }
         }
     }
 
     // MARK: invite + link
 
     func redeem(_ raw: String) async -> String? {
-        guard let api else { return "Not ready" }
+        guard let api else { return String(localized: "Not ready") }
         let code = raw.uppercased().replacingOccurrences(of: " ", with: "")
         struct Body: Encodable { let code: String }
         do {
@@ -210,7 +252,30 @@ final class AppModel: ObservableObject {
     /// asked) with an open request from this Mac. The owner signs in or creates a wallet, confirms it's
     /// them and approves; this notices on its own and goes back to where it started.
     func connect(inBrowser: Bool = false) {
-        guard let api else { return }
+        // never a button that does nothing: nothing started yet (no device key) → try once more, else say why
+        if api == nil { retryStart() }
+        guard let api else {
+            if case .failed(let why) = phase { connectState = .failed(why) }
+            else { connectState = .failed(String(localized: "MLX Node is still starting. Try again in a moment.")) }
+            return
+        }
+        // the wallet built into MLX Node (0.12): link straight away with Touch ID, or get a wallet onto this Mac first
+        if !inBrowser {
+            let native = NativeWallet.shared
+            if native.hasWallet {
+                connectTask?.cancel()
+                connectInBrowser = false
+                connectState = .waiting
+                connectTask = Task {
+                    do { try await native.linkThisMac() } catch {
+                        connectState = NativeWallet.cancelled(error) ? .idle : .failed(error.localizedDescription)
+                    }
+                }
+            } else {
+                openWallet(returnTo: screen)
+            }
+            return
+        }
         connectTask?.cancel()
         connectState = .waiting
         connectInBrowser = inBrowser
@@ -221,12 +286,7 @@ final class AppModel: ObservableObject {
             let before = (try? await api.owner())?.at ?? 0
             do {
                 let url = try await api.linkURL(account: Signing.anyWallet)
-                if inBrowser {
-                    NSWorkspace.shared.open(url)
-                } else {
-                    WalletBrowser.shared.open(url)
-                    if !fromWallet { openWallet(returnTo: origin, load: false) }
-                }
+                NSWorkspace.shared.open(url)
             } catch {
                 connectState = .failed(error.localizedDescription)
                 return
@@ -239,15 +299,26 @@ final class AppModel: ObservableObject {
                     return
                 }
             }
-            connectState = .failed("Still waiting for your wallet. Connect again and approve this Mac in the wallet.")
+            connectState = .failed(String(localized: "Still waiting for your wallet. Connect again and approve this Mac in the wallet."))
         }
     }
+
+    /// The `bind_device` body that links this Mac to `account` (the wallet in MLX Node signs and sends it).
+    func bindBody(account: String, chain: String) throws -> [String: Canon] {
+        guard let api else { throw API.Failure(message: String(localized: "MLX Node is still starting. Try again in a moment.")) }
+        return try api.bindBody(account: account, chain: chain)
+    }
+
+    /// The wallet in MLX Node linked this Mac to `a` (no browser involved).
+    func didLinkNatively(_ a: String) async { await linked(a, origin: nil) }
 
     /// The wallet linked this Mac to `a`. Coming from setup or Settings, the panel lets the wallet's
     /// "Mac linked" show for a moment, then slides back there; from the wallet's own Macs sheet it stays.
     private func linked(_ a: String, origin: Screen?) async {
         account = a
         walletName = a
+        // the owner just connected this Mac here: an earlier "Now linked to …" notice has done its job
+        if relinked != nil { dismissRelink() }
         phase = .ready
         withAnimation(.smooth(duration: 0.4)) { connectState = .done(a) }
         await heartbeat()
@@ -256,24 +327,41 @@ final class AppModel: ObservableObject {
         if screen == .wallet { go(origin) }
     }
 
-    /// Show the wallet in the panel.
-    func openWallet(returnTo: Screen? = nil, load: Bool = true) {
-        if load { WalletBrowser.shared.ensureLoaded() }
+    /// Show the wallet in the panel (native since 0.12), on its home page or on `page`.
+    func openWallet(returnTo: Screen? = nil, page: NativeWallet.Page? = nil) {
+        NativeWallet.shared.show(page)
         walletReturn = returnTo ?? (screen == .wallet ? walletReturn : screen)
         go(.wallet)
     }
 
-    /// The wallet in the panel, scrolled to its nodes.
-    func openNodes() {
-        WalletBrowser.shared.openNodes()
-        openWallet(load: false)
+    /// The wallet's seats.
+    func openNodes() { openWallet(page: .seats) }
+
+    /// Buying the seat `tier` in the wallet; its back button returns to the screen that opened it (the upgrade screen).
+    func openBuy(tier: String) { openWallet(page: .buySeat(tier)) }
+
+    /// Compares the wallet mlx.app reports with the one this Mac last knew (`walletName`). A change to another wallet
+    /// while no connect started on this Mac is waiting is recorded and shown in the panel.
+    private func noteAccount(_ reported: String?) {
+        let connecting = connectState == .waiting
+        switch Relink.decide(reported: reported, known: walletName, connecting: connecting) {
+        case .same, .leave:
+            return
+        case .record:
+            if let reported { walletName = reported }
+        case .notice:
+            guard let reported else { return }
+            walletName = reported
+            let n = Relink(account: reported, at: Date())
+            n.save()
+            withAnimation(.smooth(duration: 0.35)) { relinked = n }
+        }
     }
 
-    /// The wallet in the panel, buying the seat `tier` (the wallet pays from its balance or opens the crypto checkout).
-    /// Its back button returns to the screen that opened it (the upgrade screen).
-    func openBuy(tier: String) {
-        WalletBrowser.shared.openBuy(tier: tier)
-        openWallet(load: false)
+    /// The owner saw the "Now linked to …" notice.
+    func dismissRelink() {
+        Relink.clear()
+        withAnimation(.smooth(duration: 0.35)) { relinked = nil }
     }
 
     func cancelConnect() {
@@ -283,7 +371,37 @@ final class AppModel: ObservableObject {
 
     // MARK: navigation
 
-    func go(_ s: Screen) {
+    /// Opens the panel where it was when MLX Node last quit (0.14.3): the screen, the wallet's pages and where the
+    /// wallet's back button leads. Only on a set-up Mac and only while nothing else has moved the panel since launch
+    /// (an mlx:// link that opened Apps wins). The 24 words are never reopened.
+    private func restorePanelPlace() {
+        guard screen == .home, NativeWallet.shared.path.isEmpty, let mem = PanelMemory.load(),
+              let s = Screen(memoryID: mem.screen), s != .home else { return }
+        walletReturn = Screen(memoryID: mem.walletReturn) ?? .home
+        if s == .wallet {
+            let pages = mem.wallet.compactMap(NativeWallet.Page.init(memoryID:))
+            NativeWallet.shared.show(nil)
+            NativeWallet.shared.path = pages
+            NativeWallet.shared.entry = min(mem.entry ?? 0, pages.count)
+        }
+        forward = true
+        screen = s
+    }
+
+    /// Where each screen was opened from (0.18.1): its back button returns there (Apps from Settings goes back to
+    /// Settings, from the notification centre back to it), else to the screen's usual parent.
+    private var cameFrom: [Screen: Screen] = [:]
+
+    /// The back button of `screen`: where it was opened from, else `fallback`.
+    func goBack(fallback: Screen) {
+        let from = screen
+        let to = cameFrom[from].flatMap { $0 == from ? nil : $0 } ?? fallback
+        cameFrom[from] = nil
+        go(to, remember: false)
+    }
+
+    func go(_ s: Screen, remember: Bool = true) {
+        if remember, s != screen, s != .home { cameFrom[s] = screen }
         // deeper screens slide in from the right; going back slides the other way
         forward = Self.depth(s) > Self.depth(screen)
         // Settings → Wallet starts fresh; coming back from the wallet keeps "Connected to …"
@@ -297,7 +415,7 @@ final class AppModel: ObservableObject {
     private static func depth(_ s: Screen) -> Int {
         switch s {
         case .home: return 0
-        case .settings, .upgrade: return 1
+        case .settings, .upgrade, .inbox: return 1
         case .feedback, .connect, .invite: return 2
         case .wallet: return 3
         }
@@ -366,7 +484,10 @@ final class AppModel: ObservableObject {
                 noJobsUntil = .distantPast
                 withAnimation(.smooth(duration: 0.35)) { waitingForJob = false }
             }
-            if let a = r.account { account = a }
+            if let a = r.account {
+                noteAccount(a)
+                account = a
+            }
             if r.account == nil, phase == .ready { phase = .needsLink }
             // a new device key (0.5 moved it out of the Keychain) needs the saved invite redeemed again
             if !r.invited, let code = inviteCode, !reRedeemed {
@@ -376,9 +497,35 @@ final class AppModel: ObservableObject {
             calibrationSpec = r.calibration
             // a newer public build slides the update card in
             if r.latest != latest { withAnimation(.smooth(duration: 0.35)) { latest = r.latest } }
+            // the hub (0.11): the app catalog and the announcements, fetched only when they changed
+            let hub = Hub.shared
+            hub.device = deviceID
+            hub.nodeUpdate = updateAvailable
+            hub.hello(catalogRev: r.catalogRev, inboxRev: r.inboxRev, seat: r.earning?.seat)
+            // messages and gifts from mlx.app (Admin → Push, 0.16): fetched when the wallet's revision moves
+            if let rev = r.msgRev, rev != hub.msgRev, r.account != nil { Task { await refreshMessages(rev: rev) } }
+            autoUpdateNode()
         } catch {
             online = false
         }
+    }
+
+    /// The wallet's messages from mlx.app (Admin → Push): into the notification centre, a banner for each new one.
+    func refreshMessages(rev: Int) async {
+        guard let api else { return }
+        struct Empty: Encodable {}
+        guard let r = try? await api.post("api/worker/messages", Empty(), as: MessagesReply.self) else { return }
+        Hub.shared.setMessages(r.items, rev: rev)
+    }
+
+    /// Claim a gift sent to this wallet (Admin → Push): mlx.app moves it on the ledger; the wallet shows it right after.
+    func claimGift(_ id: String) async throws {
+        guard let api else { throw API.Failure(message: String(localized: "MLX Node is still starting. Try again in a moment.")) }
+        struct Claim: Encodable { let id: String }
+        struct Done: Decodable { let ok: Bool? }
+        _ = try await api.post("api/worker/claim", Claim(id: id), as: Done.self)
+        Hub.shared.markClaimed(id)
+        await NativeWallet.shared.refresh()
     }
 
     /// The network takes a few seconds to come back after sleep: try at 3, 10 and 30 seconds until mlx.app answers.
@@ -404,15 +551,8 @@ final class AppModel: ObservableObject {
                 // the owner pressed Resume on the phone, which shows a yielded Mac as paused: carry on now
                 endYield()
             case "limits":
-                if let r = c.limits {
-                    if let v = r.idleMinutes { l.idleMinutes = Int(v) }
-                    if let v = r.memoryPct { l.memoryPct = Int(v) }
-                    if let v = r.hoursFrom { l.hoursFrom = Int(v) }
-                    if let v = r.hoursTo { l.hoursTo = Int(v) }
-                    if let v = r.onlyOnAC { l.onlyOnAC = v }
-                    if let v = r.maxThermal { l.maxThermal = v }
-                    if let v = r.paused { l.paused = v }
-                }
+                // clamped before any number becomes an Int (a huge one would crash MLX Node)
+                if let r = c.limits { l = r.applied(to: l) }
             default: break
             }
             acks.append(c.id)
@@ -425,10 +565,54 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: stepping aside for MLX Harness
+    // MARK: stepping aside for another app (mlx://yield; MLX Harness was the first to ask)
 
-    /// What the panel and the heartbeat say while MLX Node steps aside.
-    nonisolated static let yieldReason = "Paused for MLX Harness"
+    /// What the heartbeat says while MLX Node steps aside (English for mlx.app; the panel shows `yieldLine`).
+    nonisolated static let yieldReason = "Paused for another app"
+    /// The same in the Mac's language, for the panel.
+    static var yieldLine: String { String(localized: "Paused for another app") }
+
+    /// The reasons the scheduler keeps in `.waiting` (and Policy's) are English, because the heartbeat sends them to
+    /// mlx.app (MLX World and MLX.app show them); this is the same reason in the Mac's language, for the panel. A
+    /// reason from mlx.app itself (why there's no job) is shown as mlx.app wrote it.
+    nonisolated static func waitingLine(_ r: String) -> String {
+        switch r {
+        case "Starting…": return String(localized: "Starting…")
+        case "Ready": return String(localized: "Ready")
+        case "Waiting for mlx.app": return String(localized: "Waiting for mlx.app")
+        case "Offline": return String(localized: "Offline")
+        case "No work right now": return String(localized: "No work right now")
+        case "Updating MLX Node": return String(localized: "Updating MLX Node")
+        case yieldReason, "Paused for MLX Harness": return String(localized: "Paused for another app")
+        case "Stopped": return String(localized: "Stopped")
+        case "Paused": return String(localized: "Paused")
+        case "Waiting for power": return String(localized: "Waiting for power")
+        case "Low Power Mode is on": return String(localized: "Low Power Mode is on")
+        case "Letting your Mac cool down": return String(localized: "Letting your Mac cool down")
+        case "Working": return String(localized: "Working")
+        case "Working while you're away": return String(localized: "Working while you're away")
+        case "You're back": return String(localized: "You're back")
+        case "Unplugged": return String(localized: "Unplugged")
+        case "Low Power Mode": return String(localized: "Low Power Mode")
+        case "Cooling down": return String(localized: "Cooling down")
+        case "Outside your hours": return String(localized: "Outside your hours")
+        default: break
+        }
+        // "Outside your hours (22:00–07:00)", "Starts after 3 min idle", "Starts after 45 s idle"
+        if r.hasPrefix("Outside your hours ("), r.hasSuffix(")") {
+            let span = r.dropFirst("Outside your hours (".count).dropLast()
+            let parts = span.components(separatedBy: "–")
+            if parts.count == 2 { return String(localized: "Outside your hours (\(parts[0])–\(parts[1]))") }
+        }
+        if r.hasPrefix("Starts after "), r.hasSuffix(" idle") {
+            let mid = r.dropFirst("Starts after ".count).dropLast(" idle".count).split(separator: " ")
+            if mid.count == 2, let n = Int(mid[0]) {
+                if mid[1] == "min" { return String(localized: "Starts after \(n) min idle") }
+                if mid[1] == "s" { return String(localized: "Starts after \(n) s idle") }
+            }
+        }
+        return r
+    }
 
     /// mlx://yield?by=harness&minutes=N: MLX Harness runs a model on this Mac. No new network jobs for N minutes
     /// (a repeated link extends it, never past 60 minutes from now); a job running now lets go of the GPU within a
@@ -510,14 +694,22 @@ final class AppModel: ObservableObject {
         guard let api else { return false }
         busy = true
         defer { busy = false }
-        struct Ask: Encodable { let memoryGB: Int }
+        struct Ask: Encodable { let memoryGB: Int; let open: OpenBody? }
         let reply: JobReply
-        do {
-            reply = try await api.post("api/worker/job", Ask(memoryGB: SystemInfo.memoryGB), as: JobReply.self)
-        } catch {
-            online = false
-            lastError = error.localizedDescription
-            return false
+        if let q = queuedJob, Date().timeIntervalSince(q.at) < 60 {
+            queuedJob = nil
+            reply = q.reply
+        } else {
+            queuedJob = nil
+            do {
+                let ask = Ask(memoryGB: SystemInfo.memoryGB, open: pendingOpen)
+                pendingOpen = nil
+                reply = try await api.post("api/worker/job", ask, as: JobReply.self)
+            } catch {
+                online = false
+                lastError = error.localizedDescription
+                return false
+            }
         }
         guard let job = reply.job else {
             // a free seat gets AI jobs now and then: ask again when mlx.app says (5 s to 15 min); without a time, as
@@ -556,7 +748,7 @@ final class AppModel: ObservableObject {
                 return false
             }
             if case .failure(let e) = await load.result {
-                lastError = "Couldn't load \(job.model): \(e.localizedDescription)"
+                lastError = String(localized: "Couldn't load \(job.model): \(e.localizedDescription)")
                 noJobsUntil = Date().addingTimeInterval(10 * 60)
                 return false
             }
@@ -575,8 +767,27 @@ final class AppModel: ObservableObject {
         }
         switch result {
         case .success(let out):
-            let body = ResultBody(job: job.id, outHash: out.outHash, tokens: out.tokens.count, promptTokens: out.promptTokens, tokPerSec: out.tokPerSec, ttftMs: out.ttftMs, ms: out.ms, stop: stopped == nil ? out.stop : "cancelled", text: out.text)
+            var body = ResultBody(job: job.id, outHash: out.outHash, tokens: out.tokens.count, promptTokens: out.promptTokens, tokPerSec: out.tokPerSec, ttftMs: out.ttftMs, ms: out.ms, stop: stopped == nil ? out.stop : "cancelled", text: out.text)
+            // commit-then-open (0.10): the root over this run's hidden states goes with the result
+            let committed = body.stop == "cancelled" ? nil : out.committed
+            if let c = committed {
+                body.ids = out.tokens
+                body.commit = CommitInfo(v: Commit.version, root: c.root.hex, steps: c.steps, layers: c.layers, dtype: c.dtype)
+            }
+            // a finished job asks for the next one in the same request (0.19.3); the slice the previous result was asked
+            // to open goes with it
+            if body.stop != "cancelled" {
+                body.next = true
+                body.memoryGB = SystemInfo.memoryGB
+                body.open = pendingOpen
+                pendingOpen = nil
+            }
             let reply = try? await api.post("api/worker/result", body, as: ResultReply.self)
+            if let next = reply?.next { queuedJob = (next, Date()) }
+            // mlx.app named one slice: it goes with the next job request (a lost one is only a missed check)
+            if let ask = reply?.open, let c = committed, let o = c.open(j: ask.j, l: ask.l) {
+                pendingOpen = OpenBody(job: job.id, j: ask.j, l: ask.l, x: o.x, h: o.h, o: o.o, path: o.path)
+            }
             if body.stop != "cancelled" {
                 // a result counts as checked only when mlx.app compared it with other Macs' answers to the same job
                 // (`match`); a result that was only received is not a passed check
@@ -584,8 +795,9 @@ final class AppModel: ObservableObject {
                 today.record(tokens: out.tokens.count, checked: match != nil, passed: match == true)
                 today.save()
             }
-            let rec = Recent(job: job.id, model: job.model, tokens: out.tokens.count, tokPerSec: out.tokPerSec, stop: body.stop, at: Date())
-            recent = Array(([rec] + recent).prefix(20))
+            let rec = Recent(job: job.id, model: AppModel.display(id: job.modelId), tokens: out.tokens.count, tokPerSec: out.tokPerSec, stop: body.stop, at: Date(),
+                             checked: body.stop == "cancelled" ? nil : reply?.match)
+            withAnimation(.smooth(duration: 0.4)) { recent = Array(([rec] + recent).prefix(20)) }
             if let d = try? JSONEncoder().encode(recent) { UserDefaults.standard.set(d, forKey: "recent") }
             lastError = nil
             return stopped == nil && body.stop != "cancelled" && reply != nil
@@ -635,7 +847,7 @@ final class AppModel: ObservableObject {
 
     /// A fixed run on the smallest model to measure this Mac (asked for by the owner, so it runs now).
     func calibrate() async -> String? {
-        guard !busy, !stopping else { return "MLX Node is busy. Try again in a moment." }
+        guard !busy, !stopping else { return String(localized: "MLX Node is busy. Try again in a moment.") }
         busy = true
         defer { busy = false }
         let spec = calibrationSpec ?? CalibrationSpec(modelId: "mlx-community/Qwen2.5-0.5B-Instruct-4bit", prompt: "Write a short story of about 200 words about a lighthouse keeper who learns to code.", maxTokens: 256)
@@ -663,7 +875,7 @@ final class AppModel: ObservableObject {
     // MARK: feedback
 
     func sendFeedback(_ text: String, diagnostics: Bool) async -> String? {
-        guard let api else { return "Not ready" }
+        guard let api else { return String(localized: "Not ready") }
         struct Body: Encodable { let text: String; let diagnostics: [String: String]? }
         var d: [String: String]? = nil
         if diagnostics {
@@ -701,6 +913,76 @@ final class AppModel: ObservableObject {
         guard let v = latest?.version else { return false }
         return UpdateKit.isNewer(v, than: SystemInfo.appVersion)
     }
+
+    /// MLX Node updates itself (0.11, decided 28 Oct 2026): once a newer public build is offered and this Mac is in its
+    /// rollout, it installs it on its own, while the panel is closed, once per version (a failure leaves the Update
+    /// button, as before). Off with Settings → General → Update automatically.
+    func autoUpdateNode() {
+        guard Hub.shared.autoUpdate, updateAvailable, let v = latest?.version, !updater.busy, !panelOpen else { return }
+        let rollout = Hub.shared.nodeEntry?.version == v ? Hub.shared.nodeEntry?.rollout ?? 100 : 100
+        guard Hub.inRollout(device: deviceID, app: "node", version: v, pct: rollout) else { return }
+        let key = "autoUpdate.tried.\(v)"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        updater.update(to: v, size: latest?.size, model: self)
+    }
+
+    /// The CI tour's pictures of the home page (`--selftest-tour`, never in normal use): a linked Mac at work on a Core
+    /// seat, with example numbers for today and its last jobs. Nothing is saved and nothing is sent.
+    func tourHome(earning e: HelloReply.Earning, jobs: Int, tokens: Int, checked: Int, passed: Int) {
+        phase = .ready
+        setupOpen = false
+        account = "luca.mlx"
+        earning = e
+        online = true
+        activity = .working("tour", 0)
+        var d = DayStats(day: DayStats.key(for: Date()))
+        d.jobs = jobs
+        d.tokens = tokens
+        d.checked = checked
+        d.passed = passed
+        today = d
+        let model = "Qwen2.5 0.5B · 4-bit"
+        currentModel = model
+        // 30 s of a dedicated seat's hum at ~400 tok/s, so the chart and the number look as they do at work
+        live.steady = true
+        let start = ProcessInfo.processInfo.systemUptime - 30
+        for i in 0 ..< 300 {
+            let rate = 392 + 12 * sin(Double(i) / 9) + Double((i * 37) % 7)
+            live.update(LiveCounter.Snapshot(phase: .generating, tokPerSec: rate, tokens: i * 40), now: start + Double(i) * 0.1)
+        }
+        recent = [76, 84, 91].map { n in
+            Recent(job: "qwen05-2s\(n)", model: model, tokens: 160, tokPerSec: 402, stop: "length", at: Date().addingTimeInterval(-Double(n) * 9), checked: true)
+        }
+    }
+
+    /// The tour: the next job's answer matched other Macs' (it slides into Done).
+    func tourChecked() {
+        var d = today
+        d.jobs += 1
+        d.tokens += 160
+        d.checked += 1
+        d.passed += 1
+        today = d
+        let rec = Recent(job: "qwen05-2s97", model: "Qwen2.5 0.5B · 4-bit", tokens: 160, tokPerSec: 398, stop: "length", at: Date(), checked: true)
+        withAnimation(.smooth(duration: 0.4)) { recent = Array(([rec] + recent).prefix(20)) }
+    }
+
+    /// The tour: the owner pressed Stop (true) or Start (false), as the button does.
+    func tourStopped(_ stopped: Bool) {
+        limits.paused = stopped
+        activity = stopped ? .paused : .working("tour", 0)
+        if stopped {
+            // the speed falls to nothing within a second of Stop
+            let now = ProcessInfo.processInfo.systemUptime
+            for i in 0 ..< 20 { live.update(LiveCounter.Snapshot(phase: .idle, tokPerSec: 0, tokens: 12_000), now: now + Double(i) * 0.1) }
+        }
+    }
+
+    /// The panel is on screen (set by PanelController): MLX Node doesn't restart itself under the owner's eyes.
+    var panelOpen = false
+    /// Closes the panel (set by PanelController; the ✕ on the main page). The panel no longer closes on outside clicks.
+    var closePanel: (() -> Void)?
 
     /// Before the new version is swapped in: start nothing new, stop the job running now (it lets go of the GPU
     /// within a tenth of a second, as when the owner comes back) and free the model's memory.

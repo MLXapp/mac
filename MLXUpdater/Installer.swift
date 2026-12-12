@@ -1,3 +1,4 @@
+import AppKit
 import CoreServices
 import Foundation
 import Security
@@ -284,6 +285,154 @@ enum Installer {
         defer { env.forEach { free($0) } }
         var pid: pid_t = 0
         return posix_spawn(&pid, args[0], &files, &attr, argv, env) == 0
+    }
+
+    // MARK: the other MLX apps (0.11)
+
+    /// Install or update an app from mlx.app's catalog (MLX Harness, MLX Trader, later ones) from its disk image.
+    /// The app inside must carry our Developer ID signature with exactly `bundleID`; it is copied next to where it
+    /// goes, checked again and moved in: fresh, or in one swap over an older copy. Never over the same or a newer
+    /// version (that copy's path is returned and nothing changes) and never while that app is running.
+    static func installApp(dmg: FileHandle, bundleID: String) throws -> Installed {
+        guard let requirement = UpdateKit.catalogRequirement(bundleID: bundleID) else {
+            throw UpdateFailure(.badSignature, "\(bundleID) isn't an MLX app MLX Node installs.")
+        }
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
+            throw UpdateFailure(.running, "Quit the app first, then try again.")
+        }
+        let fm = FileManager.default
+        let work = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("MLX-app-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+        let image = work.appendingPathComponent("app.dmg")
+        try copy(dmg, to: image)
+        let mount = try attach(image)
+        defer { detach(mount) }
+
+        let source = try findApp(in: URL(fileURLWithPath: mount, isDirectory: true), bundleID: bundleID)
+        let version = try verify(source, requirement: requirement, bundleID: bundleID)
+        let home = fm.homeDirectoryForCurrentUser.path
+        let found = UpdateKit.installFolders(home: home).flatMap { installed(bundleID, in: $0) }
+        let plan = UpdateKit.appInstallPlan(version: version, fileName: source.lastPathComponent, home: home, found: found, writable: { fm.isWritableFile(atPath: $0) })
+        let dest = URL(fileURLWithPath: plan.path, isDirectory: true)
+        let dir = dest.deletingLastPathComponent()
+
+        switch plan.kind {
+        case .open:
+            return Installed(path: plan.path, previous: plan.previous, volume: nil)
+        case .fresh:
+            if !fm.fileExists(atPath: dir.path) { try? fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            let staged = try stageApp(source, version: version, in: dir, requirement: requirement, bundleID: bundleID)
+            guard renamex_np(staged.path, dest.path, UInt32(RENAME_EXCL)) == 0 else {
+                let why = errno == EEXIST ? "something called \(dest.lastPathComponent) is already there" : errnoText
+                try? fm.removeItem(at: staged)
+                throw UpdateFailure(.failed, "\(source.deletingPathExtension().lastPathComponent) couldn't be moved into \(dir.path) (\(why)).")
+            }
+        case .replace:
+            let staged = try stageApp(source, version: version, in: dir, requirement: requirement, bundleID: bundleID)
+            // check again right before the swap: still that app, still older, still not running
+            guard let now = try? bundleVersion(dest, bundleID: bundleID), now == plan.previous, UpdateKit.isNewer(version, than: now),
+                  NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty else {
+                try? fm.removeItem(at: staged)
+                throw UpdateFailure(.failed, "The installed copy changed or opened while installing. Try again.")
+            }
+            if renamex_np(staged.path, dest.path, UInt32(RENAME_SWAP)) == 0 {
+                try? fm.removeItem(at: staged)
+            } else {
+                let aside = dir.appendingPathComponent("\(UpdateKit.stagingPrefix)old-\(UUID().uuidString).app", isDirectory: true)
+                guard rename(dest.path, aside.path) == 0 else {
+                    let why = errnoText
+                    try? fm.removeItem(at: staged)
+                    throw UpdateFailure(.notWritable, "The older version in \(dir.path) can't be replaced (\(why)).")
+                }
+                guard rename(staged.path, dest.path) == 0 else {
+                    let why = errnoText
+                    _ = rename(aside.path, dest.path)
+                    try? fm.removeItem(at: staged)
+                    throw UpdateFailure(.failed, "Couldn't move the new version into place (\(why)).")
+                }
+                try? fm.removeItem(at: aside)
+            }
+        }
+        register(dest)
+        return Installed(path: dest.path, previous: plan.previous, volume: nil)
+    }
+
+    /// Copies of `bundleID` at the top of `folder` (any file name) with their versions.
+    static func installed(_ bundleID: String, in folder: String) -> [(path: String, version: String)] {
+        let items = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        return items.filter { $0.hasSuffix(".app") && !$0.hasPrefix(".") }.compactMap { name in
+            let url = URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(name, isDirectory: true)
+            guard let v = try? bundleVersion(url, bundleID: bundleID) else { return nil }
+            return (url.path, v)
+        }
+    }
+
+    /// The app with `bundleID` at the top of the disk image.
+    static func findApp(in volume: URL, bundleID: String) throws -> URL {
+        let items = (try? FileManager.default.contentsOfDirectory(at: volume, includingPropertiesForKeys: [.isSymbolicLinkKey], options: [.skipsHiddenFiles])) ?? []
+        for u in items where u.pathExtension == "app" {
+            if (try? u.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { continue }
+            if (try? bundleVersion(u, bundleID: bundleID)) != nil { return u }
+        }
+        throw UpdateFailure(.failed, "The download doesn't contain the app it should.")
+    }
+
+    /// A catalog app's version, if the bundle at `app` has `bundleID`.
+    static func bundleVersion(_ app: URL, bundleID: String) throws -> String {
+        guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any],
+              info["CFBundleIdentifier"] as? String == bundleID,
+              let v = info["CFBundleShortVersionString"] as? String, !v.isEmpty
+        else { throw UpdateFailure(.failed, "\(app.lastPathComponent) isn't the app it should be.") }
+        return v
+    }
+
+    /// Strict check of a catalog app's whole bundle against `requirement`. Returns its version.
+    @discardableResult
+    static func verify(_ app: URL, requirement text: String, bundleID: String) throws -> String {
+        var code: SecStaticCode?
+        var status = SecStaticCodeCreateWithPath(app as CFURL, [], &code)
+        guard status == errSecSuccess, let code else {
+            throw UpdateFailure(.badSignature, "The download isn't signed, so it wasn't installed (\(status)).")
+        }
+        var requirement: SecRequirement?
+        status = SecRequirementCreateWithString(text as CFString, [], &requirement)
+        guard status == errSecSuccess, let requirement else { throw UpdateFailure(.failed, "Couldn't read the signature rule (\(status)).") }
+        let flags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures) | UInt32(kSecCSStrictValidate) | UInt32(kSecCSCheckNestedCode) | UInt32(kSecCSRestrictSymlinks))
+        var errors: Unmanaged<CFError>?
+        status = SecStaticCodeCheckValidityWithErrors(code, flags, requirement, &errors)
+        guard status == errSecSuccess else {
+            let why = errors.map { ($0.takeRetainedValue() as Error).localizedDescription } ?? "error \(status)"
+            throw UpdateFailure(.badSignature, "The download isn't signed by MLX's developer, so it wasn't installed (\(why)).")
+        }
+        return try bundleVersion(app, bundleID: bundleID)
+    }
+
+    /// Copy a catalog app next to where it goes (same volume, one rename to move it in), without quarantine, and check
+    /// the copy's signature and version again.
+    private static func stageApp(_ source: URL, version: String, in dir: URL, requirement: String, bundleID: String) throws -> URL {
+        let fm = FileManager.default
+        guard fm.isWritableFile(atPath: dir.path) else {
+            throw UpdateFailure(.notWritable, "\(dir.path) can't be written, so the app wasn't installed.")
+        }
+        removeLeftovers(in: dir)
+        let staged = dir.appendingPathComponent("\(UpdateKit.stagingPrefix)\(UUID().uuidString).app", isDirectory: true)
+        let (status, _, err) = try run("/usr/bin/ditto", [source.path, staged.path])
+        guard status == 0 else {
+            try? fm.removeItem(at: staged)
+            let why = err.trimmed.isEmpty ? "ditto \(status)" : err.trimmed
+            throw UpdateFailure(.failed, "Couldn't copy the app to \(dir.path) (\(why)). Is there enough free space?")
+        }
+        _ = try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", staged.path])
+        do {
+            let copied = try verify(staged, requirement: requirement, bundleID: bundleID)
+            guard copied == version else { throw UpdateFailure(.badSignature, "The copy doesn't match the download.") }
+        } catch {
+            try? fm.removeItem(at: staged)
+            throw error
+        }
+        return staged
     }
 
     // MARK: name

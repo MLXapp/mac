@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import IOKit
 import IOKit.ps
@@ -24,6 +25,19 @@ enum SystemInfo {
     }
 
     static var name: String { Signing.clean(Host.current().localizedName ?? "My Mac", max: 40) }
+
+    /// Which Mac this is, for fair use (0.14.4): SHA-256 of "mlx-hw-v1|" + the Mac's hardware UUID (IOPlatformUUID),
+    /// as 64 hex digits. The UUID itself never leaves the Mac, and mlx.app hashes this again before keeping it. It
+    /// stays the same across reinstalls (a new device key), so one Mac counts once. Nil if the registry won't say.
+    static let hardwareID: String? = {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let raw = IORegistryEntryCreateCFProperty(service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+              let uuid = raw as? String, !uuid.isEmpty
+        else { return nil }
+        return SHA256.hash(data: Data(("mlx-hw-v1|" + uuid.uppercased()).utf8)).map { String(format: "%02x", $0) }.joined()
+    }()
 
     /// "MacBookPro18,3", "Mac14,13"… from the hardware model.
     static var model: String {
