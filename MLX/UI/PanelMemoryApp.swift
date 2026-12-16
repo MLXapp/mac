@@ -14,6 +14,10 @@ extension AppModel.Screen {
         case .wallet: return "wallet"
         case .upgrade: return "upgrade"
         case .inbox: return "inbox"
+        case .forYou: return "forYou"
+        case .network: return "network"
+        case .limits: return "limits"
+        case .connectAgent: return "connectAgent"
         }
     }
 
@@ -25,6 +29,9 @@ extension AppModel.Screen {
         case "wallet": self = .wallet
         case "upgrade": self = .upgrade
         case "inbox": self = .inbox
+        case "forYou": self = .forYou
+        case "network": self = .network
+        case "limits": self = .limits
         default: return nil
         }
     }
@@ -47,6 +54,9 @@ extension NativeWallet.Page {
         case .phrase: return "phrase"
         case .macs: return "macs"
         case .invite: return "invite"
+        case .network: return "network"
+        case .level(let l): return "level:\(l)"
+        case .person(let n): return "person:\(n)"
         }
     }
 
@@ -67,6 +77,9 @@ extension NativeWallet.Page {
         case "settings": self = .settings
         case "macs": self = .macs
         case "invite": self = .invite
+        case "network": self = .network
+        case "level": guard let l = Int(arg), (1...5).contains(l) else { return nil }; self = .level(l)
+        case "person" where arg.hasSuffix(".mlx") && arg.count <= 40: self = .person(arg)
         default: return nil
         }
     }

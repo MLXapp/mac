@@ -21,6 +21,12 @@ final class LiveStats: ObservableObject {
     @Published private(set) var tokPerSec: Double = 0
     /// What the big number and the head of the chart show (see above).
     @Published private(set) var shown: Double = 0
+    /// The rate for words on the panel ("Check job · 260 tokens a second", For the network → Now): the last rate
+    /// above 0.5, kept through the gap between two jobs (the result going up, the next job coming down) for up to
+    /// `holdGap`, so the panel doesn't blink "Waiting for the next job" between jobs (0.21.1). nil once really idle.
+    @Published private(set) var held: Int?
+    private var heldAt: TimeInterval = 0
+    static let holdGap: TimeInterval = 15
     @Published private(set) var phase: LiveCounter.Phase = .idle
     @Published private(set) var samples = [Double](repeating: 0, count: LiveStats.sampleCount)
     /// True while generating and for a moment after, so the grid can finish fading.
@@ -54,6 +60,14 @@ final class LiveStats: ObservableObject {
         lastUpdate = now
         let r = (s.tokPerSec * 10).rounded() / 10
         if r != tokPerSec { tokPerSec = r }
+        let fresh = max(r, peak)  // a short job can come and go between two samples
+        if fresh > 0.5 {
+            heldAt = now
+            let h = Int(fresh.rounded())
+            if h != held { held = h }
+        } else if held != nil, now - heldAt > LiveStats.holdGap {
+            held = nil
+        }
         if s.phase != phase {
             if s.phase == .idle { idleSince = now }
             phase = s.phase

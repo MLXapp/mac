@@ -7,8 +7,8 @@ options:
   developmentLanguage: en
 settings:
   base:
-    MARKETING_VERSION: "0.19.3"
-    CURRENT_PROJECT_VERSION: "50"
+    MARKETING_VERSION: "0.22.4"
+    CURRENT_PROJECT_VERSION: "60"
     SWIFT_VERSION: "5.0"
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: NO
@@ -70,6 +70,8 @@ targets:
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
+        # 0.20 "for you first": the local endpoint on 127.0.0.1 for the owner's coding agent (probe: --selftest-listen)
+        com.apple.security.network.server: true
         com.apple.security.files.downloads.read-write: true
     settings:
       base:
@@ -137,6 +139,12 @@ targets:
       - path: MLX/Core/Untrusted.swift
       - path: MLX/Core/Commit.swift
       - path: MLX/Core/Kit.swift
+      - path: MLX/Core/LocalHTTP.swift
+      - path: MLX/Core/TrimRules.swift
+      - path: MLX/Core/HomeStatus.swift
+      - path: MLX/Core/MinerStatus.swift
+      - path: MLX/Core/Avatar.swift
+      - path: MLX/Core/LiveCount.swift
     dependencies:
       - package: MLXKit
     settings:

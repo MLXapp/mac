@@ -84,6 +84,13 @@ final class Service: NSObject, UpdaterProtocol {
         }
     }
 
+    func quitOthers(_ pids: [Int32], withReply reply: @escaping (Int) -> Void) {
+        let caller = NSXPCConnection.current()?.processIdentifier ?? 0
+        queue.async {
+            reply(Installer.quitOthers(pids.filter { $0 > 1 && $0 != caller }, bundleID: UpdateKit.bundleID))
+        }
+    }
+
     func discard(_ staged: String, target: String, withReply reply: @escaping () -> Void) {
         queue.async {
             Installer.discard(staged: staged, target: target)

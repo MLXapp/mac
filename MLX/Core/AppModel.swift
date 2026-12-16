@@ -34,16 +34,17 @@ final class AppModel: ObservableObject {
     struct Calibration: Codable, Equatable { let tokPerSec: Double; let model: String; let at: Date }
 
     /// What the panel shows. Everything lives in the one panel under the menu bar icon.
-    enum Screen: Hashable { case home, settings, feedback, connect, invite, wallet, upgrade, inbox }
-    /// First-run steps, shown in the panel until the Mac is set up.
-    enum SetupStep: Int, CaseIterable { case welcome, invite, connect, limits, measure, done }
+    enum Screen: Hashable { case home, settings, feedback, connect, invite, wallet, upgrade, inbox, forYou, network, limits, connectAgent }
+    /// First-run steps (0.21: three): the model for this Mac, connect your coding agent, when you're away. None needs a
+    /// wallet; network work waits until one is added.
+    enum SetupStep: Int, CaseIterable { case join, wallet, mining }
     /// Connecting this Mac to a wallet in the browser.
     enum ConnectState: Equatable { case idle, waiting, done(String), failed(String) }
 
     @Published private(set) var screen: Screen = .home
     /// Slide direction for the next screen change.
     @Published private(set) var forward = true
-    @Published private(set) var setupStep: SetupStep = .welcome
+    @Published private(set) var setupStep: SetupStep = .join
     /// True while the first-run steps are on screen (they stay up for limits and the speed test).
     @Published private(set) var setupOpen = false
     @Published private(set) var connectState: ConnectState = .idle
@@ -88,11 +89,58 @@ final class AppModel: ObservableObject {
             if limits.paused != oldValue.paused { Task { await heartbeat() } }
         }
     }
+    /// The For the network switch (0.21): whether this Mac does network work at all. Stays as set; Pause never changes
+    /// it. On for Macs set up before 0.21; the first run's "Serve the network when I'm away" sets it on a new Mac.
+    @Published var networkOn: Bool = UserDefaults.standard.object(forKey: "network.on") as? Bool ?? true {
+        didSet {
+            guard networkOn != oldValue else { return }
+            UserDefaults.standard.set(networkOn, forKey: "network.on")
+            Task { await heartbeat(); await tick() }
+        }
+    }
+    /// The last pause came from MLX on the owner's iPhone or iPad ("Paused · From your iPhone").
+    @Published private(set) var pausedFromPhone = UserDefaults.standard.bool(forKey: "pause.phone") {
+        didSet { UserDefaults.standard.set(pausedFromPhone, forKey: "pause.phone") }
+    }
+    /// Start Now with an idle time set (0.21): network work runs without waiting for the owner to be away, until Pause
+    /// (or the next launch). With "Never" Start Now is today's manual Start.
+    @Published private(set) var startedByHand = false
+    /// The first run finished on this Mac (0.21; Macs linked before never see it).
+    /// The panel shows the first run (or why MLX Node can't start) instead of the home screen.
+    var showsSetup: Bool {
+        if case .failed = phase { return true }
+        return setupOpen || (phase != .ready && !firstRunDone)
+    }
+    var firstRunDone: Bool {
+        get { UserDefaults.standard.bool(forKey: "firstRun.done") }
+        set { UserDefaults.standard.set(newValue, forKey: "firstRun.done") }
+    }
+
     /// Stepping aside for MLX Harness (mlx://yield): no new network jobs until it ends on its own or is resumed. Apart
     /// from the owner's pause (`limits.paused`), which it never changes.
-    @Published private(set) var yielding: YieldState = .load()
+    @Published private(set) var yielding: YieldState = { YieldState().save(); return YieldState() }()
     /// True while MLX Node steps aside for MLX Harness.
     var isYielded: Bool { yielding.isActive(at: Date()) }
+
+    /// 0.20, rules of the road: the owner's own request starts at once; a check job running now lets go of the GPU (as
+    /// on a pause) and network work waits until the owner has been quiet for `ownerQuietSeconds`. Time spent working
+    /// for the owner mines nothing.
+    @Published private(set) var ownerBusy = 0
+    private(set) var ownerLast: Date?
+    nonisolated static let ownerQuietSeconds: TimeInterval = 120
+    nonisolated static let ownerReason = "Working for you"
+    var workingForOwner: Bool {
+        ownerBusy > 0 || (ownerLast.map { Date().timeIntervalSince($0) < AppModel.ownerQuietSeconds } ?? false)
+    }
+    func ownerBegan() {
+        ownerBusy += 1
+        ownerLast = Date()
+        if !busy, phase == .ready, !stopping { setActivity(.waiting(AppModel.ownerReason)) }
+    }
+    func ownerEnded() {
+        ownerBusy = max(0, ownerBusy - 1)
+        ownerLast = Date()
+    }
 
     private(set) var inviteCode: String? {
         get { UserDefaults.standard.string(forKey: "invite") }
@@ -141,11 +189,14 @@ final class AppModel: ObservableObject {
         if let d = UserDefaults.standard.data(forKey: "recent"), let r = try? JSONDecoder().decode([Recent].self, from: d) { recent = r }
         if let d = UserDefaults.standard.data(forKey: "calibration"), let c = try? JSONDecoder().decode(Calibration.self, from: d) { calibration = c }
         stopTimes = UserDefaults.standard.array(forKey: "stops") as? [Int] ?? []
+        // 0.20: the local port for the owner's own tools (127.0.0.1 only, with the key in Application Support/MLX)
+        OwnerService.shared.start()
         Task {
             await refreshPhase()
             await heartbeat()
-            if phase != .ready {
-                setupStep = .welcome
+            if phase == .ready { firstRunDone = true }
+            if phase != .ready && !firstRunDone {
+                setupStep = .join
                 setupOpen = true
             } else {
                 restorePanelPlace()
@@ -408,15 +459,15 @@ final class AppModel: ObservableObject {
         if s == .connect, screen == .settings, case .done = connectState { connectState = .idle }
         // leaving the wallet (perhaps with a seat just bought): ask mlx.app now, so the panel shows the new seat at once
         let fromWallet = screen == .wallet && s != .wallet
-        withAnimation(.smooth(duration: 0.38)) { screen = s }
+        withAnimation(PanelMotion.page) { screen = s }
         if fromWallet { Task { await heartbeat() } }
     }
 
     private static func depth(_ s: Screen) -> Int {
         switch s {
         case .home: return 0
-        case .settings, .upgrade, .inbox: return 1
-        case .feedback, .connect, .invite: return 2
+        case .settings, .upgrade, .inbox, .forYou, .network: return 1
+        case .feedback, .connect, .invite, .limits, .connectAgent: return 2
         case .wallet: return 3
         }
     }
@@ -433,13 +484,64 @@ final class AppModel: ObservableObject {
     /// Mac that kept a paused setting from an earlier install.
     func finishSetup() {
         if limits.paused { limits.paused = false }
+        startMining()
+        firstRunDone = true
         forward = true
+        withAnimation(.smooth(duration: 0.4)) { setupOpen = false }
+    }
+
+    /// 0.22 (plan §4.2): mining starts at the end of the first run: network work on, "Pause while I use the Mac" off
+    /// (no idle wait), not paused. The owner pauses with the home screen's button.
+    func startMining() {
+        if !networkOn { networkOn = true }
+        if limits.idleMinutes != 0 || limits.paused {
+            var l = limits
+            l.idleMinutes = 0
+            l.paused = false
+            limits = l
+        }
+        Task { await tick() }
+    }
+
+    /// The tour's end of the first run: closes it without starting anything.
+    func tourEndSetup() {
+        firstRunDone = true
         withAnimation(.smooth(duration: 0.4)) { setupOpen = false }
     }
 
     /// Start or stop (manual mode), pause or resume (idle mode).
     func toggleRunning() {
-        limits.paused.toggle()
+        if limits.paused { resume() } else { pause() }
+    }
+
+    /// The status button's Pause (0.21): network work stops now; For you keeps answering; the switches stay.
+    func pause() {
+        startedByHand = false
+        pausedFromPhone = false
+        limits.paused = true
+    }
+
+    func resume() {
+        pausedFromPhone = false
+        limits.paused = false
+        Task { await tick() }
+    }
+
+    /// Start Now: network work starts without waiting for the owner to be away (with "Never", today's manual Start).
+    func startNow() {
+        pausedFromPhone = false
+        if !limits.manual { startedByHand = true }
+        if !networkOn { networkOn = true }
+        limits.paused = false
+        Task { await tick() }
+    }
+
+    /// The limits the scheduler applies now: with Start Now and an idle time set, as if "Never".
+    var effectiveLimits: Limits {
+        guard startedByHand else { return limits }
+        var l = limits
+        l.idleMinutes = 0
+        return l
     }
 
     // MARK: heartbeat
@@ -451,7 +553,7 @@ final class AppModel: ObservableObject {
             switch activity {
             // stepping aside for MLX Harness reports as paused: the Mac does no network work then, so it isn't
             // eligible to mine (lib/compute/rewards.ts `eligible`), and MLX World and the phone show it as paused
-            case .paused: return ("paused", isYielded && !limits.paused ? AppModel.yieldReason : "Paused")
+            case .paused: return ("paused", !networkOn && !limits.paused ? "Off" : isYielded && !limits.paused ? AppModel.yieldReason : "Paused")
             case .waiting(let r): return ("idle-waiting", r)
             case .downloading: return ("downloading", "")
             case .working(let j, _): return ("working", j)
@@ -545,9 +647,15 @@ final class AppModel: ObservableObject {
         var l = limits
         for c in cmds where !acks.contains(c.id) {
             switch c.action {
-            case "pause": l.paused = true
+            case "pause":
+                l.paused = true
+                pausedFromPhone = true
+                startedByHand = false
             case "resume":
                 l.paused = false
+                pausedFromPhone = false
+                // the phone has no network switch: its Resume turns network work back on
+                if !networkOn { networkOn = true }
                 // the owner pressed Resume on the phone, which shows a yielded Mac as paused: carry on now
                 endYield()
             case "limits":
@@ -584,6 +692,7 @@ final class AppModel: ObservableObject {
         case "No work right now": return String(localized: "No work right now")
         case "Updating MLX Node": return String(localized: "Updating MLX Node")
         case yieldReason, "Paused for MLX Harness": return String(localized: "Paused for another app")
+        case ownerReason: return String(localized: "Working for you")
         case "Stopped": return String(localized: "Stopped")
         case "Paused": return String(localized: "Paused")
         case "Waiting for power": return String(localized: "Waiting for power")
@@ -675,8 +784,9 @@ final class AppModel: ObservableObject {
 
     /// What the Mac shows while it doesn't ask for a job, or nil when it's ready to ask for one now.
     private func holdActivity() -> Activity? {
-        if limits.paused || isYielded { return .paused }
-        let r = Policy.readiness(SystemInfo.conditions(), limits)
+        if limits.paused || isYielded || !networkOn { return .paused }
+        if workingForOwner { return .waiting(AppModel.ownerReason) }
+        let r = Policy.readiness(SystemInfo.conditions(), effectiveLimits)
         guard r.ok else { return .waiting(r.reason) }
         guard jobsAllowed else { return .waiting(online ? "Waiting for mlx.app" : "Offline") }
         // a throttled free seat is ready for its next AI job ("Ready": the network counts it as mining)
@@ -827,8 +937,17 @@ final class AppModel: ObservableObject {
                 task.cancel()
                 return Stopped(reason: AppModel.yieldReason, since: Date(), byOwner: false)
             }
+            if !networkOn {
+                task.cancel()
+                return Stopped(reason: "Off", since: Date(), byOwner: false)
+            }
+            // the owner's own request takes the GPU (0.20)
+            if ownerBusy > 0 {
+                task.cancel()
+                return Stopped(reason: AppModel.ownerReason, since: Date(), byOwner: true)
+            }
             let c = SystemInfo.conditions()
-            if let why = Policy.mustStop(c, limits) {
+            if let why = Policy.mustStop(c, effectiveLimits) {
                 let byOwner = c.idleSeconds < 1.0
                 task.cancel()
                 return Stopped(reason: why, since: byOwner ? Date().addingTimeInterval(-c.idleSeconds) : Date(), byOwner: byOwner)
@@ -956,31 +1075,67 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// The tour: the next job's answer matched other Macs' (it slides into Done).
-    func tourChecked() {
-        var d = today
-        d.jobs += 1
-        d.tokens += 160
-        d.checked += 1
-        d.passed += 1
-        today = d
-        let rec = Recent(job: "qwen05-2s97", model: "Qwen2.5 0.5B · 4-bit", tokens: 160, tokPerSec: 398, stop: "length", at: Date(), checked: true)
-        withAnimation(.smooth(duration: 0.4)) { recent = Array(([rec] + recent).prefix(20)) }
+    /// The tour (0.21): one of the home screen's twelve states, with example numbers. Nothing is saved or sent.
+    enum TourState: String, CaseIterable {
+        case mining, freeSeat, paused, waiting, offline, update, noWallet, pausedPhone
     }
 
-    /// The tour: the owner pressed Stop (true) or Start (false), as the button does.
-    func tourStopped(_ stopped: Bool) {
-        limits.paused = stopped
-        activity = stopped ? .paused : .working("tour", 0)
-        if stopped {
-            // the speed falls to nothing within a second of Stop
-            let now = ProcessInfo.processInfo.systemUptime
-            for i in 0 ..< 20 { live.update(LiveCounter.Snapshot(phase: .idle, tokPerSec: 0, tokens: 12_000), now: now + Double(i) * 0.1) }
+    /// The seat the tour started with (a Core seat), so the free-seat picture can swap it and put it back.
+    private static var tourSeat: HelloReply.Earning?
+
+    func tourState(_ t: TourState) {
+        if Self.tourSeat == nil { Self.tourSeat = earning }
+        earning = Self.tourSeat
+        firstRunDone = true
+        phase = .ready
+        online = true
+        latest = nil
+        networkOn = true
+        pausedFromPhone = false
+        startedByHand = false
+        var l = limits
+        l.paused = false
+        l.idleMinutes = 0
+        limits = l
+        ownerBusy = 0
+        ownerLast = nil
+        activity = .working("tour", 0)
+        switch t {
+        case .mining:
+            break
+        case .freeSeat:
+            let free = #"{"units":0,"weight":0.125,"today":"354100","mined":"2041700","perDayCap":"1000000","perDayCapSmall":"1000000","score":0,"started":true,"seat":"free","throttled":true,"macTier":"M","chip":"M4 Pro","freePerDay":"1000000","best":"M","maxTimes":80,"offers":[{"tier":"M","name":"Pro","price":1000,"units":10,"perDay":"80000000","fullPerDay":"80000000","times":80,"lockDays":7,"fits":"full"}]}"#
+            earning = try? JSONDecoder().decode(HelloReply.Earning.self, from: Data(free.utf8))
+        case .paused:
+            limits.paused = true
+            activity = .paused
+        case .waiting:
+            limits.idleMinutes = 3
+            limits.onlyOnAC = true
+            activity = .waiting("Waiting for power")
+        case .offline:
+            online = false
+            activity = .waiting("Offline")
+        case .update:
+            latest = try? JSONDecoder().decode(HelloReply.Latest.self, from: Data(#"{"version":"0.22.1","notes":"Smaller download, faster start."}"#.utf8))
+        case .noWallet:
+            phase = .needsLink
+            activity = .waiting("Ready")
+        case .pausedPhone:
+            limits.paused = true
+            pausedFromPhone = true
+            activity = .paused
         }
     }
 
     /// The panel is on screen (set by PanelController): MLX Node doesn't restart itself under the owner's eyes.
-    var panelOpen = false
+    var panelOpen = false {
+        // 0.22: the home screen shows the wallet, so it refreshes while the panel is open and rests while it's closed
+        didSet {
+            guard panelOpen != oldValue else { return }
+            if panelOpen { NativeWallet.shared.start() } else { NativeWallet.shared.stop() }
+        }
+    }
     /// Closes the panel (set by PanelController; the ✕ on the main page). The panel no longer closes on outside clicks.
     var closePanel: (() -> Void)?
 
@@ -1009,14 +1164,27 @@ final class AppModel: ObservableObject {
         return c.url!
     }
 
+    /// Asking macOS (SMAppService) is a round trip to a system service, and Settings asked on every redraw (0.21.1:
+    /// part of why Settings felt stuck). Read once, again each time Settings opens, and after a change.
+    private var loginItemOn: Bool?
     var launchAtLogin: Bool {
-        get { SMAppService.mainApp.status == .enabled }
+        get {
+            if let v = loginItemOn { return v }
+            let v = SMAppService.mainApp.status == .enabled
+            loginItemOn = v
+            return v
+        }
         set {
             do {
                 if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             } catch { lastError = error.localizedDescription }
+            loginItemOn = SMAppService.mainApp.status == .enabled
             objectWillChange.send()
         }
+    }
+    func refreshLoginItem() {
+        let v = SMAppService.mainApp.status == .enabled
+        if v != loginItemOn { loginItemOn = v; objectWillChange.send() }
     }
 
     /// Remove the beta invite from this Mac (Settings). Work goes on: invites are no longer needed.

@@ -23,7 +23,7 @@ extension AppModel {
     /// Mining, as the network counts it (lib/compute/rewards.ts `eligible`): set up, online, not paused, and working,
     /// measuring, downloading a model, or ready and waiting for the next job. Stepping aside for MLX Harness is a pause.
     var isMining: Bool {
-        guard phase == .ready, online, !limits.paused, !isYielded else { return false }
+        guard phase == .ready, online, networkOn, !limits.paused, !isYielded else { return false }
         switch activity {
         case .working, .calibrating, .downloading: return true
         case .waiting(let reason): return reason == "Ready"
@@ -46,6 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = Install.isNew
         if CommandLine.arguments.contains("--selftest-install") {
             Task { exit(await SelfTest.install()) }
+            return
+        }
+        if CommandLine.arguments.contains("--selftest-listen") {
+            Task { exit(await ListenProbe.run()) }
             return
         }
         if CommandLine.arguments.contains("--selftest-tour") {
@@ -94,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // first run (or not finished setting up): open the panel on the setup steps; after an update, back
             // where the owner pressed Update, now saying it's done
             try? await Task.sleep(for: .milliseconds(900))
-            if m.phase != .ready || m.setupOpen || updated || pendingShow { p.show() }
+            if m.showsSetup || updated || pendingShow { p.show() }
             pendingShow = false
         }
     }
@@ -110,9 +114,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var show = false
             for url in urls {
                 switch LinkCommand.parse(url) {
-                case .yield(let minutes): AppModel.shared.yieldForHarness(minutes: minutes)
-                case .resume: AppModel.shared.endYield()
-                case .ignore: break
+                // 0.21: stepping aside for another app is gone (MLX Harness, the only app that asked, is retired);
+                // mlx://yield and mlx://resume do nothing and never open the panel
+                case .yield, .resume, .ignore: break
                 case .invite(let ref):
                     NativeWallet.setPendingInviter(ref)
                     show = true
@@ -154,6 +158,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// The panel's SwiftUI view, answering the first click (0.21.2). The panel stays open over other apps (0.14.2), and a
+/// click in it while another app was in front only brought MLX Node forward; the button needed a second click, which
+/// felt like the panel was stuck.
+final class PanelHostView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Holds the panel at its one size (every 0.21 page is the same height, so the popover never resizes).
+final class PanelHostController<Content: View>: NSViewController {
+    private let root: Content
+    init(rootView: Content) {
+        root = rootView
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = NSSize(width: PanelView.width, height: PanelSize.height)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override func loadView() {
+        let v = PanelHostView(rootView: root)
+        v.frame = NSRect(x: 0, y: 0, width: PanelView.width, height: PanelSize.height)
+        view = v
+    }
+}
+
 /// The menu bar icon and its panel: an NSPopover hosting the SwiftUI panel, so the app can open it
 /// itself (first run, mlx:// links) and it resizes smoothly as screens change.
 @MainActor
@@ -164,14 +191,15 @@ final class PanelController: NSObject, NSPopoverDelegate {
 
     init(model: AppModel) {
         super.init()
-        let host = NSHostingController(rootView: PanelView().environmentObject(model))
-        host.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = host
+        popover.contentViewController = PanelHostController(rootView: PanelView().environmentObject(model))
         // stays open while you work in other apps (0.14.2): it closes from the ✕ on its main page or the menu bar icon
         popover.behavior = .applicationDefined
         popover.animates = true
-        // the panel's tint reaches under the arrow too (0.18.1; content keeps clear of the arrow by its safe area)
-        popover.hasFullSizeContent = true
+        // 0.22.2 (15 Dec: "no padding/gap … content is stretched to corners"): no full-size content. On macOS 26
+        // the popover's glass bubble is drawn inside its frame, so a full-size 420 × 600 view was clipped by about 13
+        // points on every side and the cards ran into the bubble's edge. Inside the bubble, the page keeps its 16-point
+        // margins (the tint just doesn't reach under the arrow).
+        popover.hasFullSizeContent = false
         popover.delegate = self
         if let b = item.button {
             b.image = BrandMark.menuIcon(mining: false)
@@ -186,8 +214,8 @@ final class PanelController: NSObject, NSPopoverDelegate {
         let hub = Hub.shared
         Publishers.Merge(model.objectWillChange.map { _ in () }, hub.objectWillChange.map { _ in () })
             .debounce(for: .milliseconds(80), scheduler: RunLoop.main)
-            .map { _ in IconState(mining: model.isMining, dot: hub.red ? .red : hub.blue ? .blue : nil) }
-            .prepend(IconState(mining: false, dot: nil))
+            .map { _ in IconState(mining: model.isMining, forYou: model.workingForOwner, dot: hub.red ? .red : hub.blue ? .blue : nil) }
+            .prepend(IconState(mining: false, forYou: false, dot: nil))
             .removeDuplicates()
             .sink { [weak self] s in self?.setIcon(s) }
             .store(in: &bag)
@@ -196,6 +224,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
     private struct IconState: Equatable {
         enum Dot { case red, blue }
         let mining: Bool
+        let forYou: Bool
         let dot: Dot?
     }
 
@@ -212,7 +241,7 @@ final class PanelController: NSObject, NSPopoverDelegate {
         case .blue?: .systemBlue
         case nil: nil
         }
-        b.image = BrandMark.menuIcon(mining: s.mining, dot: dot)
+        b.image = BrandMark.menuIcon(mining: s.mining, forYou: s.forYou, dot: dot)
         b.setAccessibilityLabel(s.dot == .red ? String(localized: "MLX Node, update available") : s.dot == .blue ? String(localized: "MLX Node, something new") : "MLX Node")
     }
 

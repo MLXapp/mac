@@ -73,18 +73,64 @@ struct TokenGlyph: View {
 }
 
 /// A wallet's picture: its first letter on a colour picked from the name (stable for a name).
+/// A wallet's picture: the explorer's own (fix list F-9, `Core/Avatar.swift`, a port of mlx.app's lib/avatar.ts), drawn
+/// in its 80 × 80 box scaled to `size`, clipped to a circle.
 struct WalletAvatar: View {
     let name: String
     var size: CGFloat = 28
     var body: some View {
-        let h = name.unicodeScalars.reduce(UInt32(7)) { ($0 &* 31) &+ $1.value }
-        let hue = Double(h % 360) / 360
-        ZStack {
-            Circle().fill(LinearGradient(colors: [Color(hue: hue, saturation: 0.55, brightness: 0.85), Color(hue: (hue + 0.12).truncatingRemainder(dividingBy: 1), saturation: 0.7, brightness: 0.6)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-            Text(String(name.prefix(1)).uppercased()).font(.system(size: size * 0.46, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+        let p = Avatar.picture(name)
+        Canvas { ctx, sz in
+            let k = sz.width / 80
+            ctx.scaleBy(x: k, y: k)
+            ctx.clip(to: Path(ellipseIn: CGRect(x: 0, y: 0, width: 80, height: 80)))
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: 80, height: 80)),
+                     with: .linearGradient(Gradient(colors: [WalletAvatar.color(.hsl(p.bg2)), WalletAvatar.color(.hsl(p.bg))]), startPoint: .zero, endPoint: CGPoint(x: 80, y: 80)))
+            for s in p.shapes { WalletAvatar.draw(s, in: &ctx) }
         }
         .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    static func color(_ paint: Avatar.Paint) -> Color {
+        switch paint {
+        case .hsl(let c):
+            let v = c.rgb
+            return Color(.sRGB, red: v.r, green: v.g, blue: v.b)
+        case .hex(let h):
+            let n = UInt32(h.dropFirst(), radix: 16) ?? 0
+            return Color(.sRGB, red: Double((n >> 16) & 255) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)
+        }
+    }
+
+    /// rotate(deg 40 40), as SVG writes it
+    private static func turned(_ deg: Double) -> CGAffineTransform {
+        CGAffineTransform(translationX: 40, y: 40).rotated(by: deg * .pi / 180).translatedBy(x: -40, y: -40)
+    }
+
+    static func draw(_ s: Avatar.Shape, in ctx: inout GraphicsContext) {
+        switch s {
+        case let .circle(cx, cy, r, fill):
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: 2 * r, height: 2 * r)), with: .color(color(fill)))
+        case let .rect(x, y, w, h, rx, fill, rotate, opacity):
+            let path = Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: rx).applying(turned(rotate))
+            ctx.fill(path, with: .color(color(fill).opacity(opacity ?? 1)))
+        case let .wave(y, quads, fill, rotate):
+            var path = Path()
+            path.move(to: CGPoint(x: -20, y: y))
+            for q in quads { path.addQuadCurve(to: CGPoint(x: q.2, y: q.3), control: CGPoint(x: q.0, y: q.1)) }
+            path.addLine(to: CGPoint(x: 100, y: 120))
+            path.addLine(to: CGPoint(x: -20, y: 120))
+            path.closeSubpath()
+            ctx.fill(path.applying(turned(rotate)), with: .color(color(fill)))
+        case let .tri(px, py, ax, ay, bx, by, fill):
+            var path = Path()
+            path.move(to: CGPoint(x: px, y: py))
+            path.addLine(to: CGPoint(x: ax, y: ay))
+            path.addLine(to: CGPoint(x: bx, y: by))
+            path.closeSubpath()
+            ctx.fill(path, with: .color(color(fill)))
+        }
     }
 }
 

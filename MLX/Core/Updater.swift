@@ -74,7 +74,7 @@ final class Updater: ObservableObject {
         defer { try? fm.removeItem(at: work) }
         do {
             try fm.createDirectory(at: work, withIntermediateDirectories: true)
-            try await fetch(to: dmg, size: size)
+            try await fetchRetrying(to: dmg, size: size)
             let target = Bundle.main.bundleURL
             if let why = Self.cannotReplace(target) {
                 manual(dmg, why)
@@ -108,6 +108,33 @@ final class Updater: ObservableObject {
             state = .failed(e.message)
         } catch {
             state = .failed(Self.describe(error))
+        }
+    }
+
+    /// A dropped connection or a name lookup that fails for a moment (a network change, a VPN, a router waking up)
+    /// shouldn't stop the update (0.20.1): up to four tries, 2, 5 and 10 seconds apart, before the panel shows an error.
+    private func fetchRetrying(to dest: URL, size: Int?) async throws {
+        let waits: [UInt64] = [2, 5, 10]
+        var attempt = 0
+        while true {
+            do {
+                try await fetch(to: dest, size: size)
+                return
+            } catch let e as URLError where Self.transient(e) && attempt < waits.count {
+                try await Task.sleep(for: .seconds(Double(waits[attempt])))
+                attempt += 1
+                state = .downloading(0)
+            }
+        }
+    }
+
+    static func transient(_ e: URLError) -> Bool {
+        switch e.code {
+        case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet,
+             .timedOut, .secureConnectionFailed, .resourceUnavailable:
+            return true
+        default:
+            return false
         }
     }
 
@@ -304,7 +331,8 @@ final class Updater: ObservableObject {
     private static func describe(_ error: Error) -> String {
         if let u = error as? URLError {
             switch u.code {
-            case .notConnectedToInternet, .networkConnectionLost: return String(localized: "No internet connection. Try again when you're online.")
+            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost:
+                return String(localized: "No internet connection. Try again when you're online.")
             case .timedOut: return String(localized: "The download timed out. Try again.")
             default: break
             }
@@ -477,6 +505,26 @@ final class UpdaterClient {
             }
             proxy.moveToCurrentName(target) { path, code, _ in
                 if once.claim() { cont.resume(returning: code == 0 ? path : nil) }
+            }
+        }
+    }
+
+    /// Ask the service to quit these other running copies of MLX Node (0.21.1+); how many are gone, 0 if it doesn't answer.
+    func quitOthers(_ pids: [Int32], seconds: Double = 8) async -> Int {
+        await withCheckedContinuation { (cont: CheckedContinuation<Int, Never>) in
+            let once = Once()
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                if once.claim() { cont.resume(returning: 0) }
+            }
+            let proxy = connection.remoteObjectProxyWithErrorHandler { _ in
+                if once.claim() { cont.resume(returning: 0) }
+            } as? UpdaterProtocol
+            guard let proxy else {
+                if once.claim() { cont.resume(returning: 0) }
+                return
+            }
+            proxy.quitOthers(pids) { n in
+                if once.claim() { cont.resume(returning: n) }
             }
         }
     }

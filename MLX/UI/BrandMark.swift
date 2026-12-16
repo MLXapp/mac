@@ -24,33 +24,69 @@ enum BrandMark {
     /// Menu bar icon: the MDI "alpha-x-box" glyph (pictogrammers.com/library/mdi/icon/alpha-x-box), a rounded square
     /// with the X cut out. A template image (follows light and dark menu bars) while MLX isn't mining; filled with the
     /// brand orange while it mines (the Mac is eligible to earn: working, or ready and waiting for the next job).
-    static func menuIcon(mining: Bool) -> NSImage {
+    /// The glyph's fill (0.20, three states): blue while the Mac works for its owner, orange while it works for the
+    /// network, nil = the plain template while it rests.
+    static func menuGlyph(mining: Bool, forYou: Bool) -> NSColor? {
+        if forYou { return .systemBlue }
+        return mining ? NSColor(srgbRed: 0.941, green: 0.541, blue: 0.0, alpha: 1) : nil
+    }
+
+    /// The menu bar icon (0.21): a template image, so macOS colours it for any menu bar: the box filled while the Mac
+    /// works (for its owner or the network), outlined while it rests.
+    static func menuIcon(mining: Bool, forYou: Bool = false) -> NSImage {
         let size = NSSize(width: 18, height: 18)
+        let working = mining || forYou
         let img = NSImage(size: size, flipped: true) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            ctx.setFillColor(mining ? NSColor(srgbRed: 0.941, green: 0.541, blue: 0.0, alpha: 1).cgColor : NSColor.black.cgColor)
-            ctx.addPath(boxPath(in: rect.insetBy(dx: 1.5, dy: 1.5)))
-            ctx.fillPath(using: .evenOdd)
+            drawGlyph(ctx, in: rect, working: working, color: .black)
             return true
         }
-        img.isTemplate = !mining
-        img.accessibilityDescription = mining ? "MLX Node, mining" : "MLX Node"
+        img.isTemplate = true
+        img.accessibilityDescription = forYou ? "MLX Node, working for you" : mining ? "MLX Node, serving the network" : "MLX Node, resting"
         return img
     }
 
-    /// The menu bar icon with a dot at its top-right corner (0.11): red when something installed has an update (MLX
-    /// Node included), blue when there's something new (an app, an announcement, unread news). A ring of clear space
-    /// separates the dot from the glyph. With a dot the image can't be a template, so the glyph takes the menu bar's own
-    /// text colour at the moment it is drawn (light and dark menu bars).
-    static func menuIcon(mining: Bool, dot: NSColor?) -> NSImage {
-        guard let dot else { return menuIcon(mining: mining) }
+    /// Filled box with the X cut out (working), or the box's outline with the X drawn in (resting).
+    static func drawGlyph(_ ctx: CGContext, in rect: CGRect, working: Bool, color: NSColor) {
+        let r = rect.insetBy(dx: 1.5, dy: 1.5)
+        ctx.setFillColor(color.cgColor)
+        if working {
+            ctx.addPath(boxPath(in: r))
+            ctx.fillPath(using: .evenOdd)
+        } else {
+            let s = min(r.width, r.height) / 18
+            let box = CGRect(x: r.midX - 9 * s, y: r.midY - 9 * s, width: 18 * s, height: 18 * s).insetBy(dx: 0.7, dy: 0.7)
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(1.4)
+            ctx.addPath(CGPath(roundedRect: box, cornerWidth: 2 * s, cornerHeight: 2 * s, transform: nil))
+            ctx.strokePath()
+            ctx.addPath(xOnlyPath(in: r))
+            ctx.fillPath()
+        }
+    }
+
+    /// The X of the alpha-x box alone, in the same grid as `boxPath`.
+    static func xOnlyPath(in r: CGRect) -> CGPath {
+        let s = min(r.width, r.height) / 18
+        let ox = r.midX - 9 * s, oy = r.midY - 9 * s
+        let p = CGMutablePath()
+        let pts: [(CGFloat, CGFloat)] = [(9, 7), (11, 12), (9, 17), (11, 17), (12, 14.5), (13, 17), (15, 17), (13, 12), (15, 7), (13, 7), (12, 9.5), (11, 7)]
+        for (i, (x, y)) in pts.enumerated() {
+            let pt = CGPoint(x: ox + (x - 3) * s, y: oy + (y - 3) * s)
+            i == 0 ? p.move(to: pt) : p.addLine(to: pt)
+        }
+        p.closeSubpath()
+        return p
+    }
+
+    /// The menu bar icon with a dot beside the glyph: red for an update, blue for something new. With a dot the image
+    /// can't be a template, so the glyph takes the menu bar's own text colour when it is drawn; only the dot has colour.
+    static func menuIcon(mining: Bool, forYou: Bool = false, dot: NSColor?) -> NSImage {
+        guard let dot else { return menuIcon(mining: mining, forYou: forYou) }
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: true) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let glyph = mining ? NSColor(srgbRed: 0.941, green: 0.541, blue: 0.0, alpha: 1) : NSColor.labelColor
-            ctx.setFillColor(glyph.cgColor)
-            ctx.addPath(boxPath(in: rect.insetBy(dx: 1.5, dy: 1.5)))
-            ctx.fillPath(using: .evenOdd)
+            drawGlyph(ctx, in: rect, working: mining || forYou, color: .labelColor)
             let d: CGFloat = 7
             let c = CGRect(x: rect.maxX - d - 0.5, y: rect.minY + 0.5, width: d, height: d)
             ctx.setBlendMode(.clear)

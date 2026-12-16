@@ -224,6 +224,14 @@ struct HelloReply: Decodable {
         let refToday: String?
         let refLocked: String?
         let refTier: String?
+        /// The invite share as it runs (mlx.app 15 Dec 2026, fix list F-6): today's share settled + this hour's so far
+        /// (base units), how fast it grows now (base units a second) and when it was read (ms).
+        let refLive: RefLive?
+        struct RefLive: Decodable, Equatable {
+            let today: String
+            let rate: Double
+            let at: Double
+        }
 
         struct Offer: Decodable, Equatable, Identifiable {
             let tier: String
@@ -267,7 +275,7 @@ struct HelloReply: Decodable {
         enum CodingKeys: String, CodingKey {
             case units, weight, today, mined, perDayCap, perDayCapSmall, score, started, usdPerMlx, fullUnits, nodeName, macName
             case seat, throttled, macTier, chip, freePerDay, seatTier, seatName, seatNumber, best, maxTimes, offers
-            case refToday, refLocked, refTier
+            case refToday, refLocked, refTier, refLive
         }
 
         init(from decoder: Decoder) throws {
@@ -298,6 +306,7 @@ struct HelloReply: Decodable {
             refToday = c.lenientUnits(.refToday)
             refLocked = c.lenientUnits(.refLocked)
             refTier = try? c.decodeIfPresent(String.self, forKey: .refTier)
+            refLive = try? c.decodeIfPresent(RefLive.self, forKey: .refLive)
         }
     }
 }

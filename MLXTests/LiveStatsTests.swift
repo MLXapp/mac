@@ -84,3 +84,34 @@ final class LiveStatsTests: XCTestCase {
         XCTAssertEqual(l.steadiness, 1, accuracy: 0.01)
     }
 }
+
+/// The words' rate (0.21.1): kept through the gap between two jobs, gone once the Mac has been idle for `holdGap`.
+@MainActor
+final class LiveHeldTests: XCTestCase {
+    private func snap(_ phase: LiveCounter.Phase, _ r: Double) -> LiveCounter.Snapshot {
+        LiveCounter.Snapshot(phase: phase, tokPerSec: r, tokens: 0)
+    }
+
+    func testHeldThroughGapsThenClears() {
+        let l = LiveStats()
+        var t = 10.0
+        XCTAssertNil(l.held)
+        l.update(snap(.generating, 260.4), now: t)
+        XCTAssertEqual(l.held, 260)
+        // a 3 s gap between jobs: still 260
+        for _ in 0..<30 { t += 0.1; l.update(snap(.idle, 0), now: t) }
+        XCTAssertEqual(l.held, 260)
+        t += 0.1
+        l.update(snap(.generating, 241), now: t)
+        XCTAssertEqual(l.held, 241)
+        // idle past the hold: nil
+        for _ in 0..<Int(LiveStats.holdGap * 10 + 5) { t += 0.1; l.update(snap(.idle, 0), now: t) }
+        XCTAssertNil(l.held)
+    }
+
+    func testShortJobBetweenSamplesCounts() {
+        let l = LiveStats()
+        l.update(snap(.idle, 0), peak: 300, now: 5)
+        XCTAssertEqual(l.held, 300)
+    }
+}

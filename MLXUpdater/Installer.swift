@@ -264,6 +264,19 @@ enum Installer {
         spawnDetached(["/bin/sh", "-c", script, "mlx-eject", String(pid), volume])
     }
 
+    /// Quit running copies of the app `bundleID` (the pids the app named; anything else is left alone): SIGTERM,
+    /// up to 4 s to exit, then SIGKILL. Returns how many are gone.
+    static func quitOthers(_ pids: [Int32], bundleID: String) -> Int {
+        let mine = pids.prefix(8).filter { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier == bundleID }
+        guard !mine.isEmpty else { return 0 }
+        for p in mine { kill(p, SIGTERM) }
+        func alive(_ p: Int32) -> Bool { kill(p, 0) == 0 }
+        for _ in 0..<40 where mine.contains(where: alive) { usleep(100_000) }
+        for p in mine where alive(p) { kill(p, SIGKILL) }
+        usleep(200_000)
+        return mine.filter { !alive($0) }.count
+    }
+
     /// Start a process in a new session with no inherited descriptors (stdin/out/err on /dev/null), not waiting for it.
     @discardableResult
     static func spawnDetached(_ args: [String]) -> Bool {

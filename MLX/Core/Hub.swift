@@ -73,11 +73,19 @@ final class Hub: ObservableObject {
     }
     /// Banners for MLX Node's updates / for announcements and mlx.app's messages (Settings → Notifications). Update
     /// banners are off on new installs since 0.18.3 (the notification centre still lists them).
-    @Published var notifyApps: Bool = UserDefaults.standard.object(forKey: "hub.notifyApps") as? Bool ?? !Install.isNew {
+    @Published var notifyApps: Bool = UserDefaults.standard.object(forKey: "hub.notifyApps") as? Bool ?? Hub.updateNoticesDefault {
         didSet { UserDefaults.standard.set(notifyApps, forKey: "hub.notifyApps") }
     }
     @Published var notifyNews: Bool = UserDefaults.standard.object(forKey: "hub.notifyNews") as? Bool ?? true {
         didSet { UserDefaults.standard.set(notifyNews, forKey: "hub.notifyNews") }
+    }
+    /// Update notices default (0.21, the owner's edit on the approved design): on for a Mac set up from 0.21 on; a Mac
+    /// installed from 0.18.3 to 0.20 (which had them off) keeps that; older Macs had them on.
+    static var updateNoticesDefault: Bool {
+        guard Install.isNew else { return true }
+        let d = UserDefaults.standard
+        let setUp = !(d.string(forKey: "wallet") ?? "").isEmpty || d.data(forKey: "calibration") != nil
+        return !setUp
     }
     /// This Mac's device key (the rollout is a stable choice per Mac and version).
     var device = ""

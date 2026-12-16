@@ -140,13 +140,20 @@ final class DiskInstaller: ObservableObject {
         }
     }
 
+    /// Ask nicely first (a copy that can hear it quits cleanly), then have the installer service end the rest: this
+    /// copy is sandboxed, so its own terminate/forceTerminate on another app are refused without a word (0.21.0's
+    /// hand check found 0.20.1 still running beside the new copy, both with the same device key).
     private static func quit(_ apps: [NSRunningApplication]) async {
         guard !apps.isEmpty else { return }
         for a in apps { a.terminate() }
-        for _ in 0..<40 where apps.contains(where: { !$0.isTerminated }) {
+        for _ in 0..<20 where apps.contains(where: { !$0.isTerminated }) {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        for a in apps where !a.isTerminated { a.forceTerminate() }
+        let left = apps.filter { !$0.isTerminated }.map(\.processIdentifier)
+        guard !left.isEmpty else { return }
+        let client = UpdaterClient()
+        defer { client.close() }
+        _ = await client.quitOthers(left)
         try? await Task.sleep(for: .milliseconds(200))
     }
 }
@@ -156,25 +163,35 @@ struct InstallView: View {
 
     static let size = CGSize(width: 360, height: 392)
 
+    private var failed: String? { if case .failed(let m) = model.state { return m }; return nil }
+
     var body: some View {
         VStack(spacing: 0) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 104, height: 104)
-                .shadow(color: BrandMark.orange.opacity(0.18), radius: 18, y: 8)
-                .padding(.top, 40)
-            Text("Install MLX Node")
-                .font(.system(size: 20, weight: .bold))
-                .padding(.top, 14)
-            Text("MLX Node runs from your Applications folder.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
+                .frame(width: 80, height: 80)
+                .padding(.top, 36)
+            ZStack(alignment: .top) {
+                VStack(spacing: 8) {
+                    Text(failed == nil ? "MLX Node runs from your Applications folder." : "Couldn't install MLX Node")
+                        .font(.system(size: 17, weight: .bold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    (failed.map { Text(verbatim: $0) } ?? Text("One click moves it there and opens it."))
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(failed ?? "")
+                }
+                .id(failed == nil ? "ok" : "failed")
+                .transition(.opacity)
+            }
+            .padding(.top, 16)
             Spacer(minLength: 0)
-            // a fixed area, so the window never changes size: the button, the bar or the error fade into it
+            // a fixed area, so the window never changes size: the button, the bar or Try Again fade into it
             ZStack(alignment: .top) {
                 actions
                     .id(model.look)
@@ -182,44 +199,49 @@ struct InstallView: View {
                         insertion: .opacity.combined(with: .offset(y: 6)),
                         removal: .opacity.combined(with: .offset(y: -6))))
             }
-            .frame(maxWidth: .infinity, minHeight: 92, maxHeight: 92, alignment: .top)
-            Text("Version \(SystemInfo.appVersion)")
-                .font(.callout)
-                .foregroundStyle(.tertiary)
-                .padding(.top, 6)
+            .frame(maxWidth: .infinity, minHeight: 80, maxHeight: 80, alignment: .top)
+            Text(verbatim: Self.facts)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
         }
-        .padding(.horizontal, 30)
+        .padding(.horizontal, 24)
         .padding(.bottom, 14)
         .frame(width: Self.size.width, height: Self.size.height)
         .animation(.smooth(duration: 0.3), value: model.look)
     }
 
+    /// "16 MB · Apple silicon · macOS 14 or later"
+    static let facts: String = {
+        var bytes: Int64 = 0
+        if let e = FileManager.default.enumerator(at: Bundle.main.bundleURL, includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let u as URL in e { bytes += Int64((try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        }
+        let mb = max(1, Int((Double(bytes) / 1_000_000).rounded()))
+        return String(localized: "\(mb) MB · Apple silicon · macOS 14 or later")
+    }()
+
     @ViewBuilder private var actions: some View {
         switch model.state {
         case .idle:
-            PrimaryButton(title: "Install") { model.install() }
+            MainButton(title: Text("Install")) { model.install() }
                 .padding(.top, 8)
         case .installing, .opening:
             VStack(spacing: 10) {
                 InstallBar(value: model.progress)
                     .padding(.top, 20)
                 Text(model.state == .opening ? "Opening MLX Node…" : "Installing…")
-                    .font(.callout)
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .contentTransition(.opacity)
                     .animation(.smooth(duration: 0.3), value: model.state)
             }
-        case .failed(let message):
+        case .failed:
             VStack(spacing: 10) {
-                Text(message)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.85)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(message)
-                PrimaryButton(title: "Try again") { model.install() }
+                MainButton(title: Text("Try Again")) { model.install() }
+                SoftButton(title: Text("Show in Finder")) {
+                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                }
             }
         }
     }

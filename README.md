@@ -1,24 +1,29 @@
 # MLX Node
 
-MLX Node is the Mac menu bar app for [MLX](https://mlx.app): your Mac serves open AI models for the network, and mines MLX for the work. Every answer is checked against other Macs.
+MLX Node is the Mac menu bar app for [MLX](https://mlx.app), the Apple Silicon Supercomputer: a small miner that puts your Mac to work on AI jobs for the network and mines MLX for the work. Every answer is checked against other Macs.
 
-[Download](https://mlx.app/download) · [Inference API](https://mlx.app/api) · [The work](https://explorer.mlx.app/work) · [Live map](https://world.mlx.app) · [Docs](https://docs.mlx.app)
+[Download](https://mlx.app/download) · [Live map](https://world.mlx.app) · [Explorer](https://explorer.mlx.app) · [Docs](https://docs.mlx.app)
 
-This is the source of the app that ships on mlx.app as `MLX-Node-<version>.dmg`, signed with Developer ID and notarized by Apple. It's published so you can read exactly what runs on your Mac, build it yourself, and help make it better.
+This is the source of the app that ships on mlx.app as `MLX-Node-<version>.dmg`, signed with Developer ID and notarized by Apple. **Current version: 0.22.4** (see [WHATS-NEW.txt](WHATS-NEW.txt)). It's published so you can read exactly what runs on your Mac, build it yourself, and help make it better.
+
+Contributing, or pointing a coding agent at this repo? Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
 ## What it does
 
-- **Runs only when you let it.** Start and Stop by hand, or after the Mac has been idle for the time you choose. Limits cover power, heat, Low Power Mode and hours of the day (`MLX/Core/Policy.swift`). When you touch the Mac, the job stops and the GPU is free again.
-- **Runs AI jobs with Apple's MLX.** Jobs are language-model prompts, run with greedy decoding through [`mlx-swift-lm`](https://github.com/ml-explore/mlx-swift-lm) on models from Hugging Face's `mlx-community` (`MLX/Core/Worker.swift`). Each result goes back as a hash of the generated token ids, so answers from different Macs can be compared; the last jobs and their verdicts show in the panel.
-- **Mines for checked work.** The network scores each linked Mac every hour on time available, jobs done and agreement with other Macs. Rewards are recorded on the public ledger ([explorer](https://explorer.mlx.app)).
-- **Can't see your files.** The app runs in the App Sandbox with network access only, plus Downloads for updates.
+- **Mines while you let it.** Pause and Start are one button at the top. With "Pause while I use the Mac" on (Settings → Mining), work stops the moment you touch the Mac. Limits cover power, heat, Low Power Mode and hours of the day (`MLX/Core/Policy.swift`).
+- **Runs AI jobs with Apple's MLX.** Jobs are language-model prompts, run with greedy decoding through [`mlx-swift-lm`](https://github.com/ml-explore/mlx-swift-lm) on a model from Hugging Face's `mlx-community` (`MLX/Core/Worker.swift`). Each result goes back as a hash of the generated token ids, so answers from different Macs can be compared, plus a commitment to the model's work that the network can ask to open (`MLX/Core/Commit.swift`).
+- **Shows what it mined.** The home page shows whether the Mac is mining, tokens a second, the MLX it mined today counting up live, the seat, and the wallet. Rewards are recorded on the public ledger ([explorer](https://explorer.mlx.app)).
+- **Has the wallet built in.** MLX, Locked MLX and USDC, Top Up · Swap · Send · Receive, seats, invites and recent activity, natively in the panel (`MLX/Wallet/`).
+- **Can't see your files.** The app runs in the App Sandbox with network access, plus Downloads for updates.
 
 ## How it works
 
-- **Identity:** a P-256 key created in the Secure Enclave (`MLX/Core/DeviceKey.swift`). The private key can't leave the Mac. Every request carries the header `x-mlx-device: <key>|<ms>|<sig>`, signed over the canonical JSON of method, path, body hash and time.
-- **Wallet:** native in the panel (`MLX/Wallet/`), built on [MLXKit](MLXKit) (keys, canonical signing, the 24 words). The wallet's seed is sealed in this Mac's keychain; sending and showing the words ask for Touch ID or the Mac's password.
+- **Identity:** a P-256 key created in the Secure Enclave (`MLX/Core/DeviceKey.swift`). The private key can't leave the Mac. Every request carries `x-mlx-device: <key>|<ms>|<sig>`, signed over the canonical JSON of method, path, body hash and time.
+- **Wallet:** built on [MLXKit](MLXKit) (keys from the 24 words, canonical signing). The seed is sealed in this Mac's keychain; sending and showing the 24 words ask for Touch ID or the Mac's password.
 - **Linking:** the wallet records this Mac on the ledger (`bind_device`) with a request the Mac's key signed.
 - **Updates:** when a newer notarized build is available, the installer service (`MLXUpdater/`, an XPC service only MLX Node can reach) mounts the disk image read-only, checks that the app inside is signed by MLX's Developer ID (team `CCKXS9W488`, bundle `app.mlx.mac`) and is newer, then swaps it in with one atomic rename.
+
+The server side (the worker API the app talks to) is documented at [docs.mlx.app/node/worker-protocol](https://docs.mlx.app/node/worker-protocol).
 
 ## Build
 
@@ -32,17 +37,25 @@ xcodebuild -project MLX.xcodeproj -scheme MLX -configuration Release -skipMacroV
 
 Local builds are ad-hoc signed. The first time, open the app with right-click → Open. Self-built apps can't update themselves (the updater only accepts builds signed by MLX's Developer ID), and passkeys need MLX's own signing.
 
-Check the engine on your Mac (signed request to mlx.app, model download, one job on the GPU):
+Run the unit tests and MLXKit's tests:
+
+```sh
+xcodebuild test -project MLX.xcodeproj -scheme MLX -destination 'platform=macOS,arch=arm64' -skipMacroValidation CODE_SIGN_IDENTITY=-
+swift test --package-path MLXKit
+```
+
+Check the engine on your Mac (signed request to mlx.app, model download, one job on the GPU), or see every screen with example numbers:
 
 ```sh
 "build/Build/Products/Release/MLX Node.app/Contents/MacOS/MLX" --selftest
+"build/Build/Products/Release/MLX Node.app/Contents/MacOS/MLX" --selftest-tour
 ```
 
 ## Contributing
 
-Issues and pull requests are welcome. Please keep changes small and focused, and run the unit tests (`xcodebuild test -scheme MLX`) before opening a pull request. Security issues: see [SECURITY.md](SECURITY.md).
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: see [SECURITY.md](SECURITY.md).
 
-Official builds come from MLX's release pipeline, which signs, notarizes and publishes them on [mlx.app/download](https://mlx.app/download). This repository mirrors that source.
+Official builds come from MLX's release pipeline, which signs, notarizes and publishes them on [mlx.app/download](https://mlx.app/download). This repository mirrors that source; accepted pull requests are carried into the next release.
 
 ## License
 

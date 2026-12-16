@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-// Dedicated seats in the wallet built into MLX Node (0.12, plan phase 4): the wallet's seats, buying one (from the
-// wallet's balance or with crypto), a seat's page, and giving a seat to another wallet (`transfer_seat`, freely
-// transferable, 28 Oct 2026).
+// Dedicated seats in the wallet built into MLX Node (0.12; the 0.21 look in 0.21.2, board Seats): one list of the
+// wallet's seats and the five tiers with the rate on this Mac, buying one (crypto or the wallet's balance), a seat's
+// page, and giving a seat to another wallet (`transfer_seat`), which ends in an alert because it can't be undone.
+// No dollar value is ever shown beside what a seat mines (28 Oct 2026).
 
 struct SeatsPage: View {
     @EnvironmentObject var m: AppModel
@@ -14,52 +15,55 @@ struct SeatsPage: View {
     private var offers: [HelloReply.Earning.Offer] { m.earning?.offers ?? [] }
 
     var body: some View {
-        FitScroll {
-            VStack(alignment: .leading, spacing: 14) {
-                statusCard
-                if !owned.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Your seats").font(.headline)
-                        WalletCard(padding: 4) {
-                            ForEach(owned, id: \.self) { id in
-                                let s = w.companion?.nodes.first { $0.id == id }
-                                let tier = s?.tier ?? records[id]?.tier
-                                WalletRow(action: { w.push(.seat(id)) }) {
-                                    SeatGlyph(tier: tier ?? "S", size: 30)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text("\(s?.name ?? tier.map { Seats.name($0) } ?? String(localized: "Dedicated")) seat #\(id)").font(.body.weight(.semibold))
-                                        // locked wallet: the seat's full rate from the public seat list; unlocked: what it mines now and on which Mac
-                                        if let s { Text(seatLine(s)).font(.callout).foregroundStyle(.secondary).lineLimit(1) } else if let r = tier.flatMap({ t in w.offers.first(where: { $0.tier == t })?.perHour }) {
-                                            Text(WalletFmt.rate(r)).font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-                                        }
-                                    }
-                                } trailing: { EmptyView() }
-                            }
-                        }
+        WalletScroll {
+            if !owned.isEmpty {
+                GroupLabel(Text("Your seats"))
+                PanelList {
+                    ForEach(Array(owned.enumerated()), id: \.element) { i, id in
+                        let s = w.companion?.nodes.first { $0.id == id }
+                        let tier = s?.tier ?? records[id]?.tier
+                        SeatLine(tier: tier,
+                                 title: Text("\(tier.map { Seats.name($0) } ?? String(localized: "Dedicated")) seat #\(id)"),
+                                 subtitle: s.map { Text(carried($0)) },
+                                 value: rate(s, tier: tier).map { WalletFmt.rate($0) },
+                                 divider: i < owned.count - 1) { w.push(.seat(id)) }
                     }
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(owned.isEmpty ? "Get a dedicated seat" : "Add a seat").font(.headline)
-                    FinePrint(text: "A dedicated seat gets AI jobs back to back and mines at its full rate on a Mac that can carry it. Mined MLX unlocks after a few days.")
-                    if offers.isEmpty {
-                        ForEach(w.offers) { o in offerRow(tier: o.tier, name: o.name, price: o.price, rate: o.perHour, times: nil, reduced: nil) }
-                    } else {
-                        ForEach(offers) { o in
-                            let perDay = NSDecimalNumber(decimal: Ledger.amount(o.perDay)).doubleValue
-                            offerRow(tier: o.tier, name: o.name, price: o.price, rate: perDay / 24, times: o.times, reduced: o.reduced ? o.earnsAs : nil)
-                        }
-                    }
-                }
-                HStack {
-                    Spacer()
-                    BrowserLink(title: "Compare every seat", url: "https://mlx.app/nodes#seats")
                 }
             }
-            .padding(.bottom, 4)
+            if owned.isEmpty, let e = m.earning {
+                PanelCard(spacing: 2) {
+                    Text("You're on a free seat").font(.system(size: 13, weight: .semibold))
+                    Text("Mines up to \(e.freeDay.map { HelloReply.Earning.rate($0) } ?? "~0.0417 MLX/h"). Jobs come now and then.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            GroupLabel(Text("Dedicated seats for this \(SystemInfo.productName) (\(SystemInfo.chip))"))
+            PanelList {
+                if offers.isEmpty {
+                    ForEach(Array(w.offers.enumerated()), id: \.element.id) { i, o in
+                        SeatLine(tier: o.tier, title: Text(verbatim: o.name),
+                                 subtitle: Text("Mines up to \(WalletFmt.rate(o.perHour))"),
+                                 value: WalletFmt.usd(o.price, digits: 0),
+                                 divider: i < w.offers.count - 1) { w.push(.buySeat(o.tier)) }
+                    }
+                } else {
+                    ForEach(Array(offers.enumerated()), id: \.element.id) { i, o in
+                        let perHour = NSDecimalNumber(decimal: Ledger.amount(o.perDay)).doubleValue / 24
+                        let best = o.tier == m.earning?.best
+                        SeatLine(tier: o.tier, title: Text(verbatim: o.name), best: best,
+                                 tooBig: o.reduced && !best,
+                                 subtitle: o.reduced && !best && o.earnsAs != nil ? Text("Mines as a \(o.earnsAs ?? "") seat on this Mac") : Text("Mines up to \(WalletFmt.rate(perHour))"),
+                                 value: WalletFmt.usd(o.price, digits: 0),
+                                 divider: i < offers.count - 1) { w.push(.buySeat(o.tier)) }
+                    }
+                }
+            }
+        } footer: {
+            Text(footnote).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // Opening Seats never asks for Touch ID or a passkey (31 Oct 2026: only giving a seat away should): seat
-        // names and rates come from the public seat records; what each mines on which Mac shows once the wallet is
-        // unlocked for something else.
+        // Opening Seats never asks for Touch ID or a passkey (31 Oct 2026): names and rates come from the public seat
+        // records; which Mac carries each shows once the wallet is unlocked for something else.
         .task(id: owned) {
             for id in owned where records[id] == nil {
                 if let r = try? await Ledger.seat(id) { records[id] = r }
@@ -67,42 +71,76 @@ struct SeatsPage: View {
         }
     }
 
-    private var statusCard: some View {
-        WalletCard {
+    private var footnote: String {
+        String(localized: "A seat gives your Mac a higher mining rate and jobs non-stop. It is not a stake and pays nothing up front.")
+    }
+
+    private var footnoteOld: String {
+        let chip = SystemInfo.chip
+        if let r = offers.first(where: { $0.reduced }), let top = offers.last, top.reduced, let earns = top.earnsAs {
+            _ = r
+            return String(localized: "A seat sets how much this Mac can mine. Rates are for this Mac, an \(chip): an \(top.name) seat mines as \(earns) here. “Unlocks after” is how long the MLX it mines stays locked.")
+        }
+        return String(localized: "A seat sets how much this Mac can mine. Rates are for this Mac, an \(chip). “Unlocks after” is how long the MLX it mines stays locked.")
+    }
+
+    private func rate(_ s: Ledger.Companion.Seat?, tier: String?) -> Double? {
+        if let s, let r = s.carriedPerHour ?? s.perHour { return r }
+        return tier.flatMap { t in w.offers.first(where: { $0.tier == t })?.perHour }
+    }
+
+    private func carried(_ s: Ledger.Companion.Seat) -> String {
+        guard let by = s.carriedBy else { return String(localized: "Waiting for a Mac") }
+        if by == AppModel.shared.deviceID { return String(localized: "Carried by this Mac · full speed") }
+        let mac = w.companion?.macs.first { $0.pk == by }
+        return String(localized: "Carried by \(mac?.model ?? mac?.chip ?? String(localized: "another Mac")) · full speed")
+    }
+}
+
+/// A small tinted capsule beside a seat's name.
+struct SeatBadge: View {
+    let text: Text
+    let color: Color
+    var body: some View {
+        text.font(.system(size: 10, weight: .semibold)).foregroundStyle(color)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
+    }
+}
+
+/// One row of the seats list: the seat's glyph, its name (with "Best for this Mac"), a line under it, the value, ›.
+struct SeatLine: View {
+    let tier: String?
+    let title: Text
+    var best = false
+    /// "Too big": a bigger seat than this Mac carries in full.
+    var tooBig = false
+    var subtitle: Text?
+    var value: String?
+    var divider = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
             HStack(spacing: 10) {
-                Circle().fill(owned.isEmpty ? Color.orange : Color.green).frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(owned.isEmpty ? "Free seat · Throttled" : "Dedicated seat · Full speed").font(.body.weight(.semibold))
-                    Text(owned.isEmpty ? "AI jobs come now and then. Up to 1 MLX a day." : "AI jobs non-stop on the Macs that carry your seats.")
-                        .font(.callout).foregroundStyle(.secondary)
+                Image(systemName: "square.stack.3d.up").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.accentColor).frame(width: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        title.font(.system(size: 13, weight: .semibold))
+                        if best { SeatBadge(text: Text("Best for this Mac"), color: .accentColor) }
+                        if tooBig { SeatBadge(text: Text("Too big"), color: .orange) }
+                    }
+                    if let subtitle { subtitle.font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
                 }
+                Spacer(minLength: 6)
+                if let value { Text(verbatim: value).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1) }
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
             }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-    }
-
-    private func seatLine(_ s: Ledger.Companion.Seat) -> String {
-        var parts: [String] = []
-        if let r = s.carriedPerHour ?? s.perHour { parts.append(WalletFmt.rate(r)) }
-        if let by = s.carriedBy, let mac = w.companion?.macs.first(where: { $0.pk == by }) { parts.append(String(localized: "on \(mac.name)")) } else if s.carriedBy == nil { parts.append(String(localized: "waiting for a Mac")) }
-        return parts.joined(separator: " · ")
-    }
-
-    private func offerRow(tier: String, name: String, price: Double, rate: Double, times: Double?, reduced: String?) -> some View {
-        WalletRow(action: { w.push(.buySeat(tier)) }) {
-            SeatGlyph(tier: tier, size: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(name).font(.body.weight(.semibold))
-                    if tier == m.earning?.best { Tag(text: "Best for this Mac", color: .green) }
-                }
-                Text(reduced.map { String(localized: "Earns as \($0) on this Mac") }
-                     ?? times.map { String(localized: "\(WalletFmt.rate(rate)) · \(String(format: "%.0f×", $0)) a free seat") }
-                     ?? WalletFmt.rate(rate))
-                    .font(.callout).foregroundStyle(reduced == nil ? Color.secondary : Color.orange).lineLimit(1)
-            }
-        } trailing: {
-            Text(WalletFmt.usd(price, digits: 0)).font(.body.weight(.medium)).monospacedDigit()
-        }
+        .buttonStyle(.hoverRow)
+        .overlay(alignment: .bottom) { if divider { Divider().opacity(0.7) } }
     }
 }
 
@@ -112,7 +150,11 @@ struct BuySeatPage: View {
     let tier: String
     @EnvironmentObject var m: AppModel
     @ObservedObject private var w = NativeWallet.shared
-    enum Pay: Hashable { case wallet, crypto }
+    enum Pay: Hashable { case crypto, wallet }
+    enum Step: Equatable { case form, attest, review, done(String) }
+    @State private var step: Step = .form
+    @State private var forward = true
+    // 0.22 (board N22Seats, plan B-28 §3): a seat is paid from the wallet; when it holds too little, Top Up first
     @State private var pay: Pay = .wallet
     @State private var info: Ledger.PayInfo?
     @State private var chain = "solana"
@@ -120,7 +162,7 @@ struct BuySeatPage: View {
     @State private var invoice: Ledger.Invoice?
     @State private var busy = false
     @State private var error: String?
-    @State private var done: Ledger.TxRecord?
+    @State private var minted: Int?
 
     private var offer: HelloReply.Earning.Offer? { m.earning?.offers?.first { $0.tier == tier } }
     private var listed: Ledger.SeatOffer? { w.offers.first { $0.tier == tier } }
@@ -130,6 +172,7 @@ struct BuySeatPage: View {
         if let o = offer { return NSDecimalNumber(decimal: Ledger.amount(o.perDay)).doubleValue / 24 }
         return listed?.perHour ?? 0
     }
+    private var lockDays: Int { offer?.lockDays ?? listed?.lockDays ?? 10 }
 
     /// What the wallet can put towards it: USDC, then USDT, then unlocked MLX at today's sell price.
     private var funds: (usdc: Double, usdt: Double, mlx: Double) {
@@ -143,74 +186,139 @@ struct BuySeatPage: View {
         return rest / sell
     }
     private var walletCovers: Bool { price > 0 && funds.usdc + funds.usdt + funds.mlx * (w.market?.sellPrice ?? 0) >= price }
-    private var blocked: Bool { w.fromUS || w.attested == false }
+    private var network: Ledger.PayNetwork? { info?.networks.first { $0.chain == chain } }
 
     var body: some View {
-        FitScroll {
-            if let done {
-                SentView(rec: done, title: String(localized: "\(name) seat #\(minted(done) ?? 0) is yours"), detail: String(localized: "It starts mining at full speed on a Mac that can carry it, within the hour."))
-            } else if let invoice {
-                InvoiceView(invoice: invoice, network: info?.networks.first { $0.chain == invoice.chain }?.name ?? invoice.chain) { self.invoice = nil }
-            } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 12) {
-                        SeatGlyph(tier: tier, size: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(name) seat").font(.title3.weight(.semibold))
-                            Text("\(WalletFmt.usd(price, digits: 0)) · \(WalletFmt.rate(rate)) on this Mac").font(.callout).foregroundStyle(.secondary).monospacedDigit()
-                        }
+        ZStack(alignment: .top) {
+            Group {
+                if let invoice {
+                    InvoiceView(invoice: invoice, network: network?.name ?? invoice.chain, title: String(localized: "\(name) seat")) {
+                        forward = false
+                        self.invoice = nil
+                        w.step = nil
                     }
-                    if let o = offer, o.reduced {
-                        WalletCard {
-                            FinePrint(text: "This Mac carries it as \(o.earnsAs ?? String(localized: "a smaller seat")). It mines at its full rate on a Mac with a bigger chip linked to your wallet.")
-                        }
+                } else if w.fromUS {
+                    USBlockedView()
+                } else {
+                    switch step {
+                    case .form: form
+                    case .attest: AttestStep { forward = true; continueAfterQuestion() }
+                    case .review: review
+                    case .done(let hash): done(hash)
                     }
-                    WalletCard {
-                        VStack(alignment: .leading, spacing: 6) {
-                            line("AI jobs", String(localized: "Non-stop"))
-                            line("Mined MLX unlocks after", String(localized: "\(offer?.lockDays ?? listed?.lockDays ?? 10) days"))
-                            line("Up-front reward", String(localized: "None; it mines over time"))
-                            line("Transfer", String(localized: "You can give it to another wallet"))
-                        }
-                    }
-                    if blocked {
-                        AttestCard(what: .seat)
-                    } else {
-                        if walletCovers { Segments(options: [(Pay.wallet, "Wallet balance"), (Pay.crypto, "Crypto")], value: $pay) }
-                        if pay == .wallet && walletCovers {
-                            FinePrint(text: payPlan)
-                        } else if let info {
-                            HStack {
-                                Text("Network").font(.callout).foregroundStyle(.secondary)
-                                Spacer()
-                                Picker("", selection: $chain) { ForEach(info.networks) { n in Text(n.name).tag(n.chain) } }.labelsHidden().fixedSize()
-                            }
-                            if let n = info.networks.first(where: { $0.chain == chain }) {
-                                Segments(options: n.tokens.map { ($0.token, $0.label) }, value: $coin)
-                            }
-                        }
-                        if let error { ErrorLine(text: error) }
-                        PrimaryButton(title: busy ? String(localized: "One moment…") : buttonTitle, disabled: busy || price <= 0) { buy() }
-                    }
-                    FinePrint(text: "Seats set your share of mining; paid AI jobs are planned. MLX can lose value. Read the Risks on mlx.app before buying.")
                 }
-                .padding(.bottom, 4)
-                .animation(.smooth(duration: 0.3), value: pay)
             }
+            .transition(StepSlide.transition(forward))
+            .id(key)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(PanelMotion.page, value: key)
+        .onChange(of: step) { _, s in sync(s) }
         .task {
-            // opening a page never asks for Touch ID (0.18.1): the confirmation card shows if mlx.app asks for it
+            // opening a page never asks for Touch ID (0.18.1)
             await w.checkAttestedQuietly()
             info = try? await Ledger.payInfo()
-            if !walletCovers { pay = .crypto }
         }
         .onChange(of: chain) { _, _ in
-            if let n = info?.networks.first(where: { $0.chain == chain }), !n.tokens.contains(where: { $0.token == coin }) { coin = n.tokens.first?.token ?? "USDC" }
+            if let n = network, !n.tokens.contains(where: { $0.token == coin }) { coin = n.tokens.first?.token ?? "USDC" }
+        }
+        .onDisappear { if w.step != nil { w.step = nil } }
+    }
+
+    private var key: String { invoice != nil ? "invoice" : w.fromUS ? "us" : "\(step)" }
+
+    private func go(_ s: Step, forward f: Bool = true) {
+        forward = f
+        step = s
+    }
+    private func sync(_ s: Step) {
+        switch s {
+        case .form: w.step = nil
+        case .attest: w.step = .init(title: String(localized: "One question first"), back: { go(.form, forward: false) })
+        case .review: w.step = .init(title: String(localized: "Review"), back: { go(.form, forward: false) })
+        case .done: w.step = .init(title: String(localized: "\(name) seat"), back: { w.popToRoot() })
         }
     }
 
-    private var buttonTitle: String {
-        pay == .wallet && walletCovers ? String(localized: "Get \(name) seat · \(WalletFmt.usd(price, digits: 0))") : String(localized: "Pay \(WalletFmt.usd(price, digits: 0)) in \(coin)")
+    private var form: some View {
+        WalletScroll {
+            ReviewHead(amount: WalletFmt.rate(rate), line: offer?.reduced == true
+                       ? Text("on this Mac; at full speed on a Mac with a bigger chip")
+                       : Text("on this Mac, at full speed"))
+            FormFacts(rows: [
+                (Text("Price"), WalletFmt.usd(price, digits: 0)),
+                (Text("Mined MLX unlocks after"), String(localized: "\(lockDays) days")),
+                (Text("Jobs"), String(localized: "Non-stop")),
+            ])
+            PanelList {
+                PanelRow(Text("In your wallet"), subtitle: Text(holdingsLine), value: Text(verbatim: WalletFmt.usd(walletValue, digits: 2)), divider: !walletCovers)
+                if !walletCovers {
+                    PanelRow(Text("Still needed"), divider: false, trailing: {
+                        Text(verbatim: WalletFmt.usd(Swift.max(0, price - walletValue), digits: 2)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                    })
+                }
+            }
+            Text("Seats set your share of mining; paid AI jobs are planned. MLX can lose value. Read the Risks on mlx.app before buying.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let error { FormError(text: error) }
+        } footer: {
+            if walletCovers {
+                FormFooter(title: Text("Get \(name) Seat · \(WalletFmt.usd(price, digits: 0))"), disabled: price <= 0, busy: busy) {
+                    error = nil
+                    if w.attested == false { go(.attest) } else { continueAfterQuestion() }
+                }
+            } else {
+                FormFooter(title: Text("Top Up to Get This Seat"), disabled: price <= 0,
+                           note: Text("With enough in your wallet the button reads Get \(name) Seat · \(WalletFmt.usd(price, digits: 0)).")) {
+                    w.push(.deposit)
+                }
+            }
+        }
+    }
+
+    private func choiceRow(_ label: Text, value: String, options: [String], divider: Bool = true, pick: @escaping (String) -> Void) -> some View {
+        MenuField(options: options, pick: pick) {
+            PanelRow(label, value: Text(verbatim: value), chevron: options.count > 1, divider: divider)
+        }
+    }
+
+    /// USDC, USDT and unlocked MLX at today's sell price, in dollars.
+    private var walletValue: Double { funds.usdc + funds.usdt + funds.mlx * (w.market?.sellPrice ?? 0) }
+    private var holdingsLine: String {
+        String(localized: "\(WalletFmt.amount(Decimal(funds.usdc + funds.usdt), token: "USDC")) USDC and \(WalletFmt.mlx(w.account?.mlx ?? 0)) MLX at today's price")
+    }
+
+    private var walletNote: String {
+        if walletCovers { return payPlan }
+        return String(localized: "Wallet Balance pays with the USDC and MLX in this wallet. It holds less than \(WalletFmt.usd(price, digits: 0)) today.")
+    }
+
+    private func continueAfterQuestion() {
+        if pay == .wallet { go(.review) } else { startCheckout() }
+    }
+
+    private var review: some View {
+        WalletScroll {
+            ReviewHead(amount: String(localized: "\(name) seat"), line: Text(verbatim: WalletFmt.usd(price, digits: 0)))
+            FormFacts(rows: [
+                (Text("Mines"), String(localized: "\(WalletFmt.rate(rate)) on this Mac")),
+                (Text("Mined MLX unlocks after"), String(localized: "\(lockDays) days")),
+                (Text("Paid from"), String(localized: "This wallet")),
+            ])
+            Text(payPlan).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let error { FormError(text: error) }
+        } footer: {
+            FormFooter(title: busy ? Text("One moment…") : Text("Get \(name) Seat"), busy: busy, note: Text("Touch ID or your Mac's password confirms.")) { buyFromWallet() }
+        }
+    }
+
+    private func done(_ hash: String) -> some View {
+        WalletScroll {
+            DoneHead(title: String(localized: "\(name) seat #\(minted ?? 0) is yours"),
+                     line: String(localized: "It starts mining at full speed on a Mac that can carry it, within the hour."), id: hash)
+        } footer: {
+            DoneFooter(hash: hash, done: { w.popToRoot() })
+        }
     }
 
     private var payPlan: String {
@@ -225,33 +333,44 @@ struct BuySeatPage: View {
         }
     }
 
-    private func line(_ k: LocalizedStringKey, _ v: String) -> some View {
-        HStack { Text(k).font(.callout).foregroundStyle(.secondary); Spacer(); Text(v).font(.callout.weight(.medium)) }
+    private func refused(_ error: Error) {
+        if let f = error as? Ledger.Failure, f.code == "attest" || f.code == "us" {
+            w.noteRefusal(f.code)
+            if f.code == "attest" { go(.attest) }
+        } else if !NativeWallet.cancelled(error) {
+            self.error = error.localizedDescription
+        }
     }
 
-    private func minted(_ rec: Ledger.TxRecord) -> Int? { rec.effects?.first { $0.kind == "mint_node" }?.node }
-
-    private func buy() {
+    private func startCheckout() {
         guard let wallet = w.name else { return }
         busy = true
         error = nil
         Task {
             do {
-                if pay == .wallet && walletCovers {
-                    var body: [String: Canon] = ["type": .string("buy_node"), "tier": .string(tier), "device": Ledger.device, "pay": .string("WALLET")]
-                    if mlxNeeded > 0 {
-                        // the most MLX the ledger may sell for it: today's estimate plus 3% (the ledger sells only what it needs)
-                        let cap = min(funds.mlx, mlxNeeded * 1.03)
-                        if let u = Ledger.units(Decimal(cap)) { body["maxMlx"] = .string(u) }
-                    }
-                    done = try await w.send(body, reason: String(localized: "get a \(name) seat for \(WalletFmt.usd(price, digits: 0))", comment: "Touch ID prompt; completes the system's sentence “MLX Node is trying to …”"))
-                } else {
-                    invoice = try await Ledger.createSeatCheckout(account: wallet, tier: tier, chain: chain, token: coin)
+                let inv = try await Ledger.createSeatCheckout(account: wallet, tier: tier, chain: chain, token: coin)
+                forward = true
+                invoice = inv
+            } catch { refused(error) }
+            busy = false
+        }
+    }
+
+    private func buyFromWallet() {
+        busy = true
+        error = nil
+        Task {
+            do {
+                var body: [String: Canon] = ["type": .string("buy_node"), "tier": .string(tier), "device": Ledger.device, "pay": .string("WALLET")]
+                if mlxNeeded > 0 {
+                    // the most MLX the ledger may sell for it: today's estimate plus 3% (the ledger sells only what it needs)
+                    let cap = min(funds.mlx, mlxNeeded * 1.03)
+                    if let u = Ledger.units(Decimal(cap)) { body["maxMlx"] = .string(u) }
                 }
-            } catch {
-                if let f = error as? Ledger.Failure, f.code == "attest" || f.code == "us" { w.noteRefusal(f.code) }
-                else if !NativeWallet.cancelled(error) { self.error = error.localizedDescription }
-            }
+                let rec = try await w.send(body, reason: String(localized: "get a \(name) seat for \(WalletFmt.usd(price, digits: 0))", comment: "Touch ID prompt; completes the system's sentence “MLX Node is trying to …”"))
+                minted = rec.effects?.first { $0.kind == "mint_node" }?.node
+                go(.done(rec.hash))
+            } catch { refused(error) }
             busy = false
         }
     }
@@ -261,103 +380,137 @@ struct BuySeatPage: View {
 
 struct SeatPage: View {
     let id: Int
+    @EnvironmentObject var m: AppModel
     @ObservedObject private var w = NativeWallet.shared
+    enum Step: Equatable { case seat, give, done(String) }
+    @State private var step: Step = .seat
+    @State private var forward = true
     @State private var record: Ledger.SeatRecord?
-    @State private var giving = false
     @State private var to = ""
+    @State private var exists: Bool?
+    @State private var asking = false
     @State private var busy = false
     @State private var error: String?
-    @State private var done: Ledger.TxRecord?
 
     private var seat: Ledger.Companion.Seat? { w.companion?.nodes.first { $0.id == id } }
     private var tier: String { seat?.tier ?? record?.tier ?? "S" }
     private var recipient: String { MLXSign.walletName(to) }
-    private var toProblem: String? {
+    private var toError: String? {
         if to.isEmpty { return nil }
         if !MLXSign.isWalletName(recipient) { return String(localized: "Wallet names look like luca.mlx.") }
-        if recipient == w.name { return String(localized: "That's this wallet.") }
+        if recipient == w.name { return String(localized: "That's this wallet. Give it to another name.") }
+        if exists == false { return String(localized: "No wallet has that name. Check the spelling.") }
         return nil
     }
+    private var link: String { "\(Ledger.explorer)/node/\(id)" }
 
     var body: some View {
-        FitScroll {
-            if let done {
-                SentView(rec: done, title: String(localized: "Seat #\(id) is \(recipient)'s now"), detail: String(localized: "It mines for \(recipient) from the next hour. MLX this wallet already mined stays here."))
-            } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 12) {
-                        SeatGlyph(tier: tier, size: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(Seats.name(tier)) seat #\(id)").font(.title3.weight(.semibold))
-                            if let r = seat?.carriedPerHour ?? seat?.perHour { Text(WalletFmt.rate(r)).font(.callout).foregroundStyle(.secondary).monospacedDigit() }
-                        }
-                    }
-                    WalletCard {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let by = seat?.carriedBy {
-                                info("Carried by", w.companion?.macs.first { $0.pk == by }?.name ?? String(localized: "one of your Macs"))
-                            } else if seat != nil {
-                                info("Carried by", String(localized: "No Mac yet: start MLX Node on a linked Mac"))
-                            }
-                            if let d = seat?.lockDays { info("Mined MLX unlocks after", String(localized: "\(d) days")) }
-                            if let ts = record?.ts { info("Since", Date(timeIntervalSince1970: ts / 1000).formatted(date: .abbreviated, time: .omitted)) }
-                        }
-                    }
-                    HStack(spacing: 8) {
-                        CopyButton(title: "Copy link", value: "\(Ledger.explorer)/node/\(id)")
-                        Spacer()
-                        BrowserLink(title: "View on the explorer", url: "\(Ledger.explorer)/node/\(id)")
-                    }
-                    Divider()
-                    if giving {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Give this seat to another wallet").font(.headline)
-                            WalletField(label: "To", placeholder: "name.mlx", text: $to)
-                            if let p = toProblem { ErrorLine(text: p) }
-                            FinePrint(text: "Seat #\(id) moves to \(to.isEmpty ? String(localized: "that wallet") : recipient) for good and mines for it from then on. MLX already mined stays in this wallet. The other wallet must have confirmed it isn't a US person.")
-                            if let error { ErrorLine(text: error) }
-                            HStack {
-                                Button("Cancel") { withAnimation(.smooth(duration: 0.3)) { giving = false; error = nil } }
-                                Spacer()
-                                Button {
-                                    give()
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if busy { ProgressView().controlSize(.small) }
-                                        Text("Give seat #\(id)")
-                                    }
-                                }
-                                .prominentStyle().tint(BrandMark.ink)
-                                .disabled(busy || to.isEmpty || toProblem != nil)
-                            }
-                        }
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                    } else {
-                        Button { withAnimation(.smooth(duration: 0.3)) { giving = true } } label: { Label("Give to another wallet", systemImage: "arrow.right.circle") }
-                            .borderedOrGlass()
-                    }
+        ZStack(alignment: .top) {
+            Group {
+                switch step {
+                case .seat: page
+                case .give: give
+                case .done(let hash): done(hash)
                 }
-                .padding(.bottom, 4)
+            }
+            .transition(StepSlide.transition(forward))
+            .id("\(step)")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(PanelMotion.page, value: step)
+        .onChange(of: step) { _, s in
+            switch s {
+            case .seat: w.step = nil
+            case .give: w.step = .init(title: String(localized: "Give seat #\(id)"), back: { forward = false; step = .seat })
+            case .done: w.step = .init(title: String(localized: "Give seat #\(id)"), back: { w.popToRoot() })
             }
         }
         .task { record = try? await Ledger.seat(id) }
+        .task(id: recipient) {
+            exists = nil
+            guard MLXSign.isWalletName(recipient), recipient != w.name else { return }
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            if let free = try? await Ledger.nameFree(recipient), !Task.isCancelled { exists = !free }
+        }
+        .onDisappear { if w.step != nil { w.step = nil } }
+        .alert(Text("Give seat #\(id) to \(recipient)?"), isPresented: $asking) {
+            Button("Cancel", role: .cancel) {}
+            Button("Give Seat", role: .destructive) { send() }
+        } message: {
+            Text("You can't undo this. Only \(recipient) can give it back.")
+        }
     }
 
-    private func info(_ k: LocalizedStringKey, _ v: String) -> some View {
-        HStack(alignment: .top) { Text(k).font(.callout).foregroundStyle(.secondary); Spacer(); Text(v).font(.callout.weight(.medium)).multilineTextAlignment(.trailing) }
+    private var carriedLine: Text {
+        guard let s = seat else { return Text(verbatim: Seats.name(tier)) }
+        guard let by = s.carriedBy else { return Text("Waiting for a Mac") }
+        if by == AppModel.shared.deviceID { return Text("Carried by this Mac · full speed") }
+        let mac = w.companion?.macs.first { $0.pk == by }
+        return Text("Carried by \(mac?.model ?? mac?.chip ?? String(localized: "another Mac")) · full speed")
     }
 
-    private func give() {
+    private var page: some View {
+        WalletScroll {
+            let r = seat?.carriedPerHour ?? seat?.perHour ?? w.offers.first { $0.tier == tier }?.perHour
+            ReviewHead(amount: r.map { WalletFmt.rate($0) } ?? "—", line: carriedLine)
+            PanelList {
+                if (w.account?.nodes ?? []).count == 1, let e = m.earning {
+                    PanelRow(Text("Mined today"), value: Text(verbatim: "\(WalletFmt.short(Ledger.amount(e.today), token: "MLX")) MLX"))
+                }
+                if let d = seat?.lockDays ?? w.offers.first(where: { $0.tier == tier })?.lockDays {
+                    PanelRow(Text("Mined MLX unlocks after"), value: Text("\(d) days"))
+                }
+                PanelRow(Text("Bought"), value: Text(verbatim: record?.ts.map { Date(timeIntervalSince1970: $0 / 1000).formatted(date: .abbreviated, time: .omitted) } ?? "—"), divider: false)
+            }
+            PanelList {
+                PanelRow(Text("View on the Explorer"), external: true) { if let u = URL(string: link) { NSWorkspace.shared.open(u) } }
+                PanelRow(Text("Copy Link"), action: { Clip.copy(link); w.say(String(localized: "Link copied")) }) {
+                    Image(systemName: "doc.on.doc").font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
+                PanelRow(Text("Give This Seat to Another Wallet…"), chevron: true, divider: false) { forward = true; step = .give }
+            }
+        }
+    }
+
+    private var give: some View {
+        WalletScroll {
+            FormField(Text("To"), placeholder: Text("name.mlx"), text: $to, error: toError)
+            if exists == true, toError == nil {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+                    Text("Found \(recipient)").font(.system(size: 11))
+                }
+                .foregroundStyle(.green)
+            }
+            Text("The seat mines for \(to.isEmpty ? String(localized: "that wallet") : recipient) from the next hour. MLX you already mined stays in your wallet, locked until its date. The other wallet must have confirmed it isn't a US person.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let error { FormError(text: error) }
+        } footer: {
+            FormFooter(title: Text("Give Seat #\(id)"), disabled: exists != true || toError != nil, busy: busy) { asking = true }
+        }
+    }
+
+    private func done(_ hash: String) -> some View {
+        WalletScroll {
+            DoneHead(title: String(localized: "Seat #\(id) is \(recipient)'s now"),
+                     line: String(localized: "It mines for \(recipient) from the next hour. MLX this wallet already mined stays here."), id: hash)
+        } footer: {
+            DoneFooter(hash: hash, done: { w.popToRoot() })
+        }
+    }
+
+    private func send() {
         busy = true
         error = nil
         Task {
             do {
-                _ = try await Ledger.account(name: recipient)
-                done = try await w.send(["type": .string("transfer_seat"), "id": .int(id), "to": .string(recipient)], reason: String(localized: "give seat #\(id) to \(recipient)", comment: "Touch ID prompt; completes the system's sentence “MLX Node is trying to …”"))
+                let rec = try await w.send(["type": .string("transfer_seat"), "id": .int(id), "to": .string(recipient)],
+                                           reason: String(localized: "give seat #\(id) to \(recipient)", comment: "Touch ID prompt; completes the system's sentence “MLX Node is trying to …”"))
+                forward = true
+                step = .done(rec.hash)
             } catch {
-                if !NativeWallet.cancelled(error) {
-                    if let f = error as? Ledger.Failure, case .server(let msg) = f, msg == "Account not found" { self.error = String(localized: "No wallet is called \(recipient).") } else { self.error = error.localizedDescription }
-                }
+                if !NativeWallet.cancelled(error) { self.error = error.localizedDescription }
             }
             busy = false
         }

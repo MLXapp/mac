@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The wallet, native in the panel (0.12, replacing the web wallet that ran in a WKWebView). One header (back, the
-/// page's title, Settings on the home page), the page, and a toast. Pages slide like the panel's own screens.
+/// The wallet, native in the panel (0.12; pages redrawn to the 0.21 boards in 0.21.2). One header (back, the page's
+/// title, the wallet's name on its home page), the page, and a toast. Pages slide like the panel's own screens.
+/// Wallet settings live only in Settings → Wallet (0.21).
 struct WalletPanel: View {
     static let width: CGFloat = PanelView.width
     @EnvironmentObject var m: AppModel
@@ -15,6 +16,7 @@ struct WalletPanel: View {
             header
             ZStack(alignment: .top) {
                 content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .id(pageKey)
                     .transition(.asymmetric(
                         insertion: .move(edge: w.forward ? .trailing : .leading).combined(with: .opacity),
@@ -23,6 +25,7 @@ struct WalletPanel: View {
             .clipped()
         }
         .padding(16)
+        .frame(width: PanelView.width, height: PanelSize.height, alignment: .top)
         .overlay(alignment: .bottom) {
             if let t = w.toast {
                 HStack(spacing: 6) {
@@ -38,13 +41,12 @@ struct WalletPanel: View {
             }
         }
         .onAppear { w.start() }
-        .onDisappear { w.stop() }
     }
 
     private var pageKey: String { page.map { "\($0)" } ?? (w.hasWallet ? "home" : "start") }
 
     private var title: String {
-        guard let page else { return w.hasWallet ? String(localized: "Wallet") : "MLX Wallet" }
+        guard let page else { return w.hasWallet ? (w.name ?? String(localized: "Wallet")) : "MLX Wallet" }
         switch page {
         case .token(let t): return t
         case .locked: return String(localized: "Locked MLX")
@@ -54,36 +56,33 @@ struct WalletPanel: View {
         case .buySeat(let t): return String(localized: "\(Seats.name(t)) seat")
         case .send: return String(localized: "Send")
         case .receive: return String(localized: "Receive")
-        case .deposit: return String(localized: "Deposit")
+        case .deposit: return String(localized: "Top Up")
         case .swap: return String(localized: "Swap")
         case .settings: return String(localized: "Wallet settings")
         case .phrase: return String(localized: "Your 24 words")
         case .macs: return String(localized: "Your Macs")
-        case .invite: return String(localized: "Invite friends")
+        case .invite: return String(localized: "Invite Friends")
+        case .network: return String(localized: "Your Network")
+        case .level(let l): return l == 1 ? String(localized: "Level 1 · People You Invited") : l == 2 ? String(localized: "Level 2 · Their Invites") : String(localized: "Level \(l)")
+        case .person(let n): return n
         }
     }
 
     private var header: some View {
         HStack(spacing: 6) {
-            Button {
-                w.back()
-            } label: {
-                Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)).frame(width: 26, height: 26).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .keyboardShortcut(.cancelAction)
-            Text(title).font(.title3.weight(.semibold)).lineLimit(1)
-            Spacer()
-            if page == nil, w.hasWallet {
-                Button { w.push(.settings) } label: {
-                    Image(systemName: "gearshape").font(.system(size: 14, weight: .medium)).frame(width: 28, height: 28).contentShape(Rectangle())
+            BackButton { w.back() }
+            Text(w.step?.title ?? title).font(.system(size: 17, weight: .bold)).lineLimit(1)
+                .contentTransition(.opacity)
+                .animation(.smooth(duration: 0.3), value: w.step?.title)
+            Spacer(minLength: 6)
+            if page == nil, w.step == nil, w.hasWallet {
+                PanelIconButton(icon: "gearshape", label: Text("Wallet settings")) {
+                    UserDefaults.standard.set("wallet", forKey: "settings.tab.v2")
+                    m.go(.settings)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Wallet settings")
             }
         }
+        .frame(minHeight: 32)
     }
 
     @ViewBuilder private var content: some View {
@@ -101,14 +100,128 @@ struct WalletPanel: View {
             case .receive: ReceivePage()
             case .deposit: DepositPage(verb: .deposit)
             case .swap(let buy): SwapPage(startBuy: buy)
-            case .settings: WalletSettingsPage()
+            case .settings:
+                // 0.21: wallet settings live only in Settings → Wallet
+                Color.clear.onAppear {
+                    UserDefaults.standard.set("wallet", forKey: "settings.tab.v2")
+                    m.go(.settings)
+                }
             case .phrase: PhrasePage()
             case .macs: MacsPage()
             case .invite: InvitePage()
+            case .network: YourNetworkPage()
+            case .level(let l): NetworkLevelPage(level: l)
+            case .person(let n): NetworkPersonPage(who: n)
             }
         } else {
             WalletHome()
         }
+    }
+}
+
+/// "luca.mlx ⧉": the wallet's name in a small capsule; a click copies it.
+struct WalletNameChip: View {
+    let name: String
+    @ObservedObject private var w = NativeWallet.shared
+    var body: some View {
+        Button {
+            Clip.copy(name)
+            w.say(String(localized: "Name copied"))
+        } label: {
+            HStack(spacing: 5) {
+                Text(verbatim: name).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "doc.on.doc").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .frame(maxWidth: 190)
+        }
+        .buttonStyle(.hover(radius: 7))
+        .help(Text("Copy name"))
+    }
+}
+
+/// A wallet page: content that scrolls inside the panel's one height, and an optional footer pinned to the bottom.
+struct WalletScroll<Content: View, Footer: View>: View {
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let footer: () -> Footer
+    init(@ViewBuilder content: @escaping () -> Content, @ViewBuilder footer: @escaping () -> Footer = { EmptyView() }) {
+        self.content = content
+        self.footer = footer
+    }
+    var body: some View {
+        VStack(spacing: 10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) { content() }
+                    .padding(.bottom, 4)
+                    .scrollGutter()
+            }
+            .scrollerInMargin()
+            footer()
+        }
+    }
+}
+
+/// Deposit · Swap · Send · Receive: an icon over a word on its own small card.
+struct ActionTile: View {
+    let title: LocalizedStringKey
+    let icon: String
+    let action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.accentColor)
+                Text(title).font(.system(size: 12)).foregroundStyle(.primary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .background(PanelCardFill.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            // under the cursor: the same rim and lift as the home screen's cards (0.21.2)
+            .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.accentColor.opacity(hover ? 0.55 : 0), lineWidth: 1.5) }
+            .shadow(color: .black.opacity(hover ? 0.12 : 0), radius: hover ? 6 : 0, y: hover ? 2 : 0)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(PanelMotion.hover) { hover = h } }
+    }
+}
+
+/// A small grey capsule button: Swap · Send · Receive on a token page, "See Full History on the Explorer".
+struct SoftButton: View {
+    let title: Text
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            title.font(.system(size: 12, weight: .medium)).padding(.horizontal, 12).padding(.vertical, 5)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.hover(radius: 7))
+    }
+}
+
+/// "Today", "Yesterday", "9 Dec".
+enum DayText {
+    static func of(_ d: Date, now: Date = Date()) -> String {
+        let c = Calendar.current
+        if c.isDate(d, inSameDayAs: now) { return String(localized: "Today") }
+        if let y = c.date(byAdding: .day, value: -1, to: now), c.isDate(d, inSameDayAs: y) { return String(localized: "Yesterday") }
+        return d.formatted(.dateTime.day().month(.abbreviated))
+    }
+}
+
+/// How long the MLX this wallet mines stays locked: the shortest lock of its seats, 30 days on a free seat.
+enum WalletLock {
+    static let freeDays = 30
+    @MainActor static func days(_ w: NativeWallet, earning: HelloReply.Earning?) -> Int? {
+        if let d = w.companion?.nodes.compactMap(\.lockDays).min() { return d }
+        if let t = earning?.seatTier, let d = w.offers.first(where: { $0.tier == t })?.lockDays { return d }
+        if (w.account?.nodes ?? []).isEmpty, w.account != nil { return freeDays }
+        return nil
+    }
+    @MainActor static func seatName(_ w: NativeWallet, earning: HelloReply.Earning?) -> String? {
+        if let s = w.companion?.nodes.min(by: { ($0.lockDays ?? 99) < ($1.lockDays ?? 99) }) { return Seats.name(s.tier) }
+        return earning?.seatTier.map { Seats.name($0) }
     }
 }
 
@@ -119,128 +232,135 @@ struct WalletHome: View {
     @ObservedObject private var w = NativeWallet.shared
 
     var body: some View {
-        FitScroll {
-            VStack(alignment: .leading, spacing: 14) {
-                accountChip
-                if !w.thisMacLinked, w.loaded { LinkThisMacCard() }
-                balances
-                HStack(spacing: 4) {
-                    ActionButton(title: "Deposit", icon: "arrow.down.to.line") { w.push(.deposit) }
-                    ActionButton(title: "Swap", icon: "arrow.left.arrow.right") { w.push(.swap(buy: true)) }
-                    ActionButton(title: "Send", icon: "arrow.up.right") { w.push(.send) }
-                    ActionButton(title: "Receive", icon: "arrow.down.left") { w.push(.receive) }
-                }
-                seatsRow
-                recent
-                if let e = w.loadError, w.account == nil { ErrorLine(text: e) }
-                HStack {
-                    NetworkLine()
-                    Spacer()
-                    BrowserLink(title: "Open in browser", url: Ledger.web)
-                }
+        WalletScroll {
+            if !w.thisMacLinked, w.loaded { LinkThisMacCard() }
+            balances
+            HStack(spacing: 8) {
+                ActionTile(title: "Top Up", icon: "arrow.down.to.line") { w.push(.deposit) }
+                ActionTile(title: "Swap", icon: "arrow.left.arrow.right") { w.push(.swap(buy: true)) }
+                ActionTile(title: "Send", icon: "arrow.up.right") { w.push(.send) }
+                ActionTile(title: "Receive", icon: "arrow.down.left") { w.push(.receive) }
             }
-            .padding(.bottom, 4)
+            PanelList {
+                PanelRow(Text("Seats"), value: Text(seatValue), chevron: true) { w.push(.seats) }
+                PanelRow(Text("Invite Friends"), value: inviteValue, chevron: true, divider: false) { w.push(.invite) }
+            }
+            if let e = w.loadError, w.account == nil { ErrorLine(text: e) }
+            recent
+        } footer: {
+            Text(verbatim: "MLX Mainnet").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
         }
     }
 
-    private var accountChip: some View {
-        HStack(spacing: 10) {
-            WalletAvatar(name: w.name ?? "?", size: 34)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(w.name ?? "").font(.headline).lineLimit(1).truncationMode(.middle)
-                Text(w.thisMacLinked ? "This Mac works for this wallet" : "On this Mac").font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Menu {
-                Button("Copy name") { Clip.copy(w.name ?? ""); w.say(String(localized: "Name copied")) }
-                if let a = w.mlxAddress { Button("Copy address on MLX") { Clip.copy(a); w.say(String(localized: "Address copied")) } }
-                Divider()
-                Button("View on the explorer") { if let n = w.name, let u = URL(string: "\(Ledger.explorer)/account/\(n)") { NSWorkspace.shared.open(u) } }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.system(size: 16))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-        }
+    /// "95 people" in the wallet's network, all five levels.
+    private var inviteValue: Text? {
+        let n = (w.referrals?.levels ?? []).reduce(0, +)
+        return n > 0 ? Text("\(n) people") : nil
+    }
+
+    private var seatValue: String {
+        let n = w.account?.nodes ?? []
+        if n.isEmpty { return w.account == nil ? "" : String(localized: "Free seat") }
+        if let t = m.earning?.seatTier, let num = m.earning?.seatNumber { return "\(Seats.name(t)) #\(num)" + (n.count > 1 ? " +\(n.count - 1)" : "") }
+        return n.count == 1 ? "#\(n[0])" : String(localized: "\(n.count) seats")
     }
 
     private var balances: some View {
-        WalletCard(padding: 4) {
-            let a = w.account
-            WalletRow(action: { w.push(.token("MLX")) }) {
-                TokenGlyph(token: "MLX", size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: "MLX").font(.body.weight(.semibold))
-                    Text(w.market.map { WalletFmt.usd($0.price, digits: 4) } ?? " ").font(.callout).foregroundStyle(.secondary).monospacedDigit()
-                }
-            } trailing: {
-                Text(a.map { WalletFmt.mlx($0.mlx) } ?? "—").font(.body.weight(.medium)).monospacedDigit().contentTransition(.numericText())
+        let a = w.account
+        return PanelList {
+            PanelRow(Text(verbatim: "MLX").fontWeight(.semibold), chevron: true, action: { w.push(.token("MLX")) }) {
+                Text(a.map { WalletFmt.mlx($0.mlx) } ?? "—").font(.system(size: 13, weight: .semibold)).monospacedDigit().contentTransition(.numericText())
             }
-            WalletRow(action: { w.push(.locked) }) {
-                TokenGlyph(token: "LOCKED", size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Locked MLX").font(.body.weight(.semibold))
-                    MiningLine()
-                }
-            } trailing: {
-                LiveLocked(font: .body.weight(.medium))
+            PanelRow(Text("Locked MLX"), subtitle: Self.lockedSubtitle(w), chevron: true, action: { w.push(.locked) }) {
+                LiveLocked(font: .system(size: 13)).foregroundStyle(.secondary)
             }
-            WalletRow(action: { w.push(.token("USDC")) }) {
-                TokenGlyph(token: "USDC", size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: "USDC").font(.body.weight(.semibold))
-                    Text("US dollar coin").font(.callout).foregroundStyle(.secondary)
-                }
-            } trailing: {
-                Text(a.map { WalletFmt.amount($0.usdc, token: "USDC") } ?? "—").font(.body.weight(.medium)).monospacedDigit().contentTransition(.numericText())
+            PanelRow(Text(verbatim: "USDC"), chevron: true, divider: (a?.usdt ?? 0) > 0, action: { w.push(.token("USDC")) }) {
+                Text(a.map { WalletFmt.amount($0.usdc, token: "USDC") } ?? "—").font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit().contentTransition(.numericText())
             }
             if let a, a.usdt > 0 {
-                WalletRow(action: { w.push(.token("USDT")) }) {
-                    TokenGlyph(token: "USDT", size: 34)
-                    Text(verbatim: "USDT").font(.body.weight(.semibold))
-                } trailing: {
-                    Text(WalletFmt.amount(a.usdt, token: "USDT")).font(.body.weight(.medium)).monospacedDigit()
+                PanelRow(Text(verbatim: "USDT"), chevron: true, divider: false, action: { w.push(.token("USDT")) }) {
+                    Text(WalletFmt.amount(a.usdt, token: "USDT")).font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
         }
     }
 
-    private var seatsRow: some View {
-        let n = w.account?.nodes?.count ?? 0
-        return WalletCard(padding: 4) {
-            WalletRow(action: { w.push(.seats) }) {
-                SeatGlyph(tier: m.earning?.seatTier ?? (n > 0 ? "S" : "N"), size: 34).saturation(n > 0 ? 1 : 0.2)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(n == 0 ? "Free seat" : "\(n) dedicated seats").font(.body.weight(.semibold))
-                    Text(n == 0 ? "Get a dedicated seat to mine at full speed" : "Mines at full speed on your Macs").font(.callout).foregroundStyle(.secondary)
-                }
-            } trailing: { EmptyView() }
-            WalletRow(action: { w.push(.invite) }) {
-                Image(systemName: "person.2.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(.green)
-                    .frame(width: 34, height: 34).background(Color.green.opacity(0.14), in: Circle())
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Invite friends").font(.body.weight(.semibold))
-                    Text(InvitePage.subtitle(w.referrals?.tier ?? m.earning?.refTier)).font(.callout).foregroundStyle(.secondary)
-                }
-            } trailing: { EmptyView() }
+    static func lockedSubtitle(_ w: NativeWallet) -> Text? {
+        if let mi = w.mining, mi.state == "mining", mi.rate > 0 {
+            return Text("Mining · +\(HelloReply.Earning.perHour(mi.rate * 86_400)) MLX/h")
         }
+        if let next = w.account?.nextUnlock() { return Text("Next unlock \(next.date.formatted(.dateTime.day().month(.abbreviated)))") }
+        return nil
     }
 
-    private var recent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Recent activity").font(.headline)
-                Spacer()
-                if w.activity.count > 5 { Button("See all") { w.push(.activity) }.buttonStyle(.link).font(.callout) }
-            }
+    @ViewBuilder private var recent: some View {
+        GroupLabel(Text("Recent activity"))
+        PanelList {
             if w.activity.isEmpty {
-                Text(w.loaded ? "Nothing yet. Deposit, or ask someone to send you MLX or USDC." : "Loading…").font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
+                PanelRow(Text(w.loaded ? "Nothing yet. Deposit, or ask someone to send you MLX or USDC." : "Loading…"), divider: false)
             } else {
-                VStack(spacing: 0) { ForEach(w.activity.prefix(5)) { t in ActivityRow(t: t) } }
+                ForEach(w.activity.prefix(2)) { t in WalletLine(t: t) }
+                PanelRow(Text("See All"), chevron: true, divider: false) { w.push(.activity) }
             }
         }
     }
+}
+
+/// One line of activity: icon, what happened, the day, the amount; opens the transaction on the explorer.
+struct WalletLine: View {
+    let t: Ledger.TxItem
+    var withToken = true
+    var divider = true
+    @ObservedObject private var w = NativeWallet.shared
+    var body: some View {
+        let l = w.line(t)
+        Button {
+            if let u = URL(string: "\(Ledger.explorer)/tx/\(t.hash)") { NSWorkspace.shared.open(u) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: l.icon).font(.system(size: 12, weight: .medium)).foregroundStyle(l.failed ? Color.red : .secondary).frame(width: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(l.title).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                    (l.failed ? Text("Didn't go through") : Text(DayText.of(t.date))).font(.system(size: 11)).foregroundStyle(l.failed ? Color.red : .secondary)
+                }
+                Spacer(minLength: 6)
+                if let a = withToken ? l.amount : l.value {
+                    Text(a).font(.system(size: 13, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                }
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.hoverRow)
+        .overlay(alignment: .bottom) { if divider { Divider().opacity(0.7) } }
+    }
+}
+
+/// "Mined on your Macs · Counting, locked for 10 days · +0.4123 MLX": today's mining, from the heartbeat (mined MLX
+/// isn't one transaction a payout; it settles hourly into a lock for the day).
+struct MinedTodayLine: View {
+    @EnvironmentObject var m: AppModel
+    @ObservedObject private var w = NativeWallet.shared
+    var subtitle: Text? = nil
+    var withToken = true
+    var divider = true
+    var body: some View {
+        let today = m.earning.map { Ledger.amount($0.today) } ?? 0
+        HStack(spacing: 10) {
+            Image(systemName: "bolt").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Mined on your Macs").font(.system(size: 13))
+                (subtitle ?? Text("Today")).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            Text(verbatim: "+" + WalletFmt.short(today, token: "MLX") + (withToken ? " MLX" : ""))
+                .font(.system(size: 13, weight: .semibold)).monospacedDigit().contentTransition(.numericText())
+        }
+        .frame(minHeight: 44)
+        .overlay(alignment: .bottom) { if divider { Divider().opacity(0.7) } }
+    }
+    @MainActor static func shows(_ m: AppModel) -> Bool { m.earning.map { Ledger.amount($0.today) > 0 } ?? false }
 }
 
 /// "Link this Mac to luca.mlx": the wallet on this Mac isn't the one this Mac works for.
@@ -345,6 +465,7 @@ struct LiveLocked: View {
 
 struct TokenPage: View {
     let token: String
+    @EnvironmentObject var m: AppModel
     @ObservedObject private var w = NativeWallet.shared
 
     private var balance: Decimal { w.account?.balance(token) ?? 0 }
@@ -355,58 +476,46 @@ struct TokenPage: View {
     }
 
     var body: some View {
-        FitScroll {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    TokenGlyph(token: token, size: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        BigFigure(text: WalletFmt.amount(balance, token: token), unit: token)
-                        if token == "MLX", let mk = w.market {
-                            HStack(spacing: 6) {
-                                Text(WalletFmt.usd(mk.price, digits: 4)).monospacedDigit()
-                                if let d1 = mk.change?.d1 {
-                                    Text(String(format: "%@%.2f%%", d1 >= 0 ? "+" : "−", abs(d1 * 100))).foregroundStyle(d1 >= 0 ? .green : .red).monospacedDigit()
-                                    Text("today").foregroundStyle(.tertiary)
-                                }
-                            }
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        } else if token == "USDT" {
-                            FinePrint(text: "USDT on MLX is from before USDC became the network dollar. Swap or send it like USDC.")
-                        }
+        WalletScroll {
+            VStack(spacing: 4) {
+                Text(WalletFmt.amount(balance, token: token)).font(.system(size: 30, weight: .bold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.5).contentTransition(.numericText())
+                Text("Available").font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
+            HStack(spacing: 8) {
+                if token != "MLX" { SoftButton(title: Text("Deposit")) { w.push(.deposit) } }
+                SoftButton(title: Text("Swap")) { w.push(.swap(buy: token != "MLX")) }
+                SoftButton(title: Text("Send")) { w.push(.send) }
+                SoftButton(title: Text("Receive")) { w.push(.receive) }
+            }
+            .frame(maxWidth: .infinity)
+            if token == "MLX" {
+                PanelList {
+                    PanelRow(Text("Locked"), chevron: true, action: { w.push(.locked) }) {
+                        LiveLocked(font: .system(size: 13)).foregroundStyle(.secondary)
                     }
+                    PanelRow(Text("Price"), value: Text(w.market.map { WalletFmt.usd($0.price, digits: 4) } ?? "—"), divider: false)
                 }
-                HStack(spacing: 4) {
-                    if token != "MLX" { ActionButton(title: "Deposit", icon: "arrow.down.to.line") { w.push(.deposit) } }
-                    ActionButton(title: token == "MLX" ? "Swap" : "Buy MLX", icon: "arrow.left.arrow.right") { w.push(.swap(buy: token != "MLX")) }
-                    ActionButton(title: "Send", icon: "arrow.up.right") { w.push(.send) }
-                    ActionButton(title: "Receive", icon: "arrow.down.left") { w.push(.receive) }
+            } else if token == "USDT" {
+                FinePrint(text: "USDT on MLX is from before USDC became the network dollar. Swap or send it like USDC.")
+            }
+            GroupLabel(Text("Activity"))
+            PanelList {
+                let mined = token == "MLX" && MinedTodayLine.shows(m)
+                if mined { MinedTodayLine(withToken: false, divider: !rows.isEmpty) }
+                if rows.isEmpty, !mined {
+                    PanelRow(Text("No \(token) activity yet."), divider: false)
                 }
-                if token == "MLX" {
-                    WalletCard(padding: 4) {
-                        WalletRow(action: { w.push(.locked) }) {
-                            TokenGlyph(token: "LOCKED", size: 28)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Locked MLX").font(.body.weight(.semibold))
-                                MiningLine()
-                            }
-                        } trailing: { LiveLocked() }
-                    }
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Activity").font(.headline)
-                    if rows.isEmpty {
-                        Text("No \(token) activity yet.").font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        VStack(spacing: 0) { ForEach(rows.prefix(20)) { ActivityRow(t: $0) } }
-                    }
-                }
-                HStack {
-                    Spacer()
-                    BrowserLink(title: "Open in browser", url: "\(Ledger.web)/?asset=\(token.lowercased())")
+                ForEach(Array(rows.prefix(20).enumerated()), id: \.element.id) { i, t in
+                    WalletLine(t: t, withToken: false, divider: i < min(rows.count, 20) - 1)
                 }
             }
-            .padding(.bottom, 4)
+        } footer: {
+            SoftButton(title: Text("See Full History on the Explorer")) {
+                if let n = w.name, let u = URL(string: "\(Ledger.explorer)/account/\(n)") { NSWorkspace.shared.open(u) }
+            }
         }
     }
 }
@@ -414,187 +523,132 @@ struct TokenPage: View {
 // MARK: locked
 
 struct LockedPage: View {
+    @EnvironmentObject var m: AppModel
     @ObservedObject private var w = NativeWallet.shared
+    @State private var allDates = false
 
-    private struct UnlockDay: Identifiable { let day: Date; let amount: Decimal; let kinds: Set<String>; var id: Date { day } }
+    struct UnlockDay: Identifiable, Equatable { let day: Date; let amount: Decimal; var id: Date { day } }
     private var groups: [UnlockDay] {
         let cal = Calendar.current
-        var by: [Date: (Decimal, Set<String>)] = [:]
-        for l in w.account?.live() ?? [] {
-            let d = cal.startOfDay(for: l.date)
-            var x = by[d] ?? (0, [])
-            x.0 += l.mlx
-            x.1.insert(l.kind)
-            by[d] = x
-        }
-        return by.map { UnlockDay(day: $0.key, amount: $0.value.0, kinds: $0.value.1) }.sorted { $0.day < $1.day }
+        var by: [Date: Decimal] = [:]
+        for l in w.account?.live() ?? [] { by[cal.startOfDay(for: l.date), default: 0] += l.mlx }
+        return by.map { UnlockDay(day: $0.key, amount: $0.value) }.sorted { $0.day < $1.day }
     }
 
     var body: some View {
-        FitScroll {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    LiveLocked(font: .system(size: 30, weight: .semibold, design: .rounded))
-                    MiningLine()
-                }
-                FinePrint(text: "MLX your Macs mine is locked for a while from the day it's earned, then joins your MLX by itself. Seats bought before 20 Oct 2026 also locked their up-front reward.")
-                if let next = w.account?.nextUnlock() {
-                    WalletCard {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Next unlock").font(.callout).foregroundStyle(.secondary)
-                                Text(next.date.formatted(date: .long, time: .omitted)).font(.body.weight(.semibold))
-                            }
-                            Spacer()
-                            Text(WalletFmt.mlx(next.mlx)).monospacedDigit().font(.body.weight(.medium))
-                        }
-                    }
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("By unlock date").font(.headline)
-                    if groups.isEmpty {
-                        Text("Nothing locked yet. Link this Mac and start MLX Node to mine.").font(.callout).foregroundStyle(.secondary)
-                    }
-                    VStack(spacing: 0) {
-                        ForEach(groups) { g in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(g.day.formatted(date: .abbreviated, time: .omitted)).font(.body)
-                                    Text(g.kinds.contains("compute") ? "Mined on your Macs" : g.kinds.contains("referral") && !g.kinds.contains("node") ? "Referral bonus" : g.kinds.contains("vest") ? "Vesting" : "Seat reward")
-                                        .font(.callout).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(WalletFmt.mlx(g.amount)).monospacedDigit()
-                            }
-                            .padding(.vertical, 7).padding(.horizontal, 8)
-                            Divider().opacity(0.4)
-                        }
-                    }
+        let g = groups
+        WalletScroll {
+            VStack(spacing: 4) {
+                LiveLocked(font: .system(size: 30, weight: .bold))
+                if let next = g.first {
+                    Text("Next unlock \(next.day.formatted(.dateTime.day().month(.abbreviated))) · \(WalletFmt.mlx(next.amount)) MLX")
+                        .font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit()
+                } else {
+                    Text("Nothing locked yet").font(.system(size: 13)).foregroundStyle(.secondary)
                 }
             }
-            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
+            if !g.isEmpty {
+                PanelCard {
+                    Text("By unlock date · next 10 days").font(.system(size: 11)).foregroundStyle(.secondary)
+                    UnlockBars(days: Array(g.prefix(10)))
+                        .frame(height: 44)
+                }
+                PanelList {
+                    let shown = allDates ? g : Array(g.prefix(4))
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, d in
+                        PanelRow(Text(d.day.formatted(.dateTime.day().month(.abbreviated))), divider: i < shown.count - 1 || g.count > 4, trailing: {
+                            Text(WalletFmt.mlx(d.amount)).font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit()
+                        })
+                    }
+                    if g.count > 4 {
+                        PanelRow(allDates ? Text("Show Fewer Dates") : Text("See All Dates"), chevron: !allDates, divider: false) {
+                            withAnimation(.smooth(duration: 0.35)) { allDates.toggle() }
+                        }
+                    }
+                }
+            } else {
+                Text("Link this Mac and start MLX Node to mine.").font(.system(size: 13)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            }
+        } footer: {
+            if let line = lockLine {
+                Text(line).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+    }
+
+    private var lockLine: String? {
+        guard let days = WalletLock.days(w, earning: m.earning) else { return nil }
+        if (w.account?.nodes ?? []).isEmpty {
+            return String(localized: "MLX you mine is locked for \(days) days from the day it was mined, because this wallet runs on a free seat. It unlocks by itself.")
+        }
+        let seat = WalletLock.seatName(w, earning: m.earning) ?? String(localized: "dedicated")
+        return String(localized: "MLX you mine is locked for \(days) days from the day it was mined, because this wallet holds a \(seat) seat. It unlocks by itself.")
+    }
+}
+
+/// Ten bars, one for each of the next unlock days, the first in the accent colour, the rest pale.
+struct UnlockBars: View {
+    let days: [LockedPage.UnlockDay]
+    var body: some View {
+        let top = days.map { NSDecimalNumber(decimal: $0.amount).doubleValue }.max() ?? 1
+        GeometryReader { geo in
+            HStack(alignment: .bottom, spacing: 7) {
+                ForEach(Array(days.enumerated()), id: \.element.id) { i, d in
+                    let v = NSDecimalNumber(decimal: d.amount).doubleValue
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(i == 0 ? Color.accentColor : Color.accentColor.opacity(0.22))
+                        .frame(height: max(8, geo.size.height * CGFloat(top > 0 ? v / top : 0)))
+                        .frame(maxWidth: .infinity)
+                        .help(Text(verbatim: "\(d.day.formatted(.dateTime.day().month(.abbreviated))) · \(WalletFmt.mlx(d.amount)) MLX"))
+                }
+                ForEach(days.count..<10, id: \.self) { _ in Color.clear.frame(maxWidth: .infinity) }
+            }
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("By unlock date"))
     }
 }
 
 // MARK: activity
 
 struct ActivityPage: View {
+    @EnvironmentObject var m: AppModel
     @ObservedObject private var w = NativeWallet.shared
     var body: some View {
-        FitScroll {
-            VStack(alignment: .leading, spacing: 8) {
-                if w.activity.isEmpty { Text("Nothing yet.").font(.callout).foregroundStyle(.secondary) }
-                VStack(spacing: 0) { ForEach(w.activity) { ActivityRow(t: $0) } }
-                HStack {
-                    Spacer()
-                    BrowserLink(title: "Full history on the explorer", url: "\(Ledger.explorer)/account/\(w.name ?? "")")
+        let today = w.activity.filter { Calendar.current.isDateInToday($0.date) }
+        let earlier = w.activity.filter { !Calendar.current.isDateInToday($0.date) }
+        let mined = MinedTodayLine.shows(m)
+        WalletScroll {
+            if w.activity.isEmpty, !mined {
+                Text("Nothing yet.").font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            if mined || !today.isEmpty {
+                GroupLabel(Text("Today"))
+                PanelList {
+                    if mined {
+                        MinedTodayLine(subtitle: lockDays.map { Text("Counting, locked for \($0) days") } ?? Text("Counting"), divider: !today.isEmpty)
+                    }
+                    ForEach(Array(today.enumerated()), id: \.element.id) { i, t in WalletLine(t: t, divider: i < today.count - 1) }
                 }
             }
-            .padding(.bottom, 4)
-        }
-    }
-}
-
-/// One line of activity; opens the transaction on the explorer in the browser.
-struct ActivityRow: View {
-    let t: Ledger.TxItem
-    @ObservedObject private var w = NativeWallet.shared
-    var body: some View {
-        let l = w.line(t)
-        WalletRow(action: { if let u = URL(string: "\(Ledger.explorer)/tx/\(t.hash)") { NSWorkspace.shared.open(u) } }) {
-            Image(systemName: l.icon)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(Color.primary.opacity(0.07)))
-                .foregroundStyle(l.failed ? .red : .primary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(l.title).font(.body).lineLimit(1).truncationMode(.middle)
-                (l.failed ? Text("Didn't go through") : Text(t.date.formatted(.relative(presentation: .named)))).font(.callout).foregroundStyle(l.failed ? .red : .secondary)
+            if !earlier.isEmpty {
+                GroupLabel(Text("Earlier"))
+                PanelList {
+                    ForEach(Array(earlier.enumerated()), id: \.element.id) { i, t in WalletLine(t: t, divider: i < earlier.count - 1) }
+                }
             }
-        } trailing: {
-            if let a = l.amount {
-                Text(a).font(.callout.weight(.medium)).monospacedDigit().foregroundStyle(l.positive ? .green : .primary).lineLimit(1).minimumScaleFactor(0.7)
+        } footer: {
+            SoftButton(title: Text("See Full History on the Explorer")) {
+                if let n = w.name, let u = URL(string: "\(Ledger.explorer)/account/\(n)") { NSWorkspace.shared.open(u) }
             }
         }
     }
+    private var lockDays: Int? { WalletLock.days(w, earning: m.earning) }
 }
 
 // MARK: invite
 
-/// Mining referrals (0.15, mlx.app 29 Oct 2026): the wallet's invite link and QR, the wallets it brought in by level,
-/// and the bonus the network adds when they mine. Same rules as the web wallet's Invite card (lib/compute/referrals.ts).
-struct InvitePage: View {
-    @EnvironmentObject var m: AppModel
-    @ObservedObject private var w = NativeWallet.shared
-
-    private var link: String { "\(Ledger.web)/?ref=\(w.name ?? "")" }
-    private var rates: [String] { Ledger.Referrals.rates(w.referrals?.tier ?? m.earning?.refTier) }
-
-    /// "20% of what they mine, plus 5% and 1% further down"
-    static func subtitle(_ tier: String?) -> String {
-        let r = Ledger.Referrals.rates(tier)
-        return String(localized: "Earn \(r[0]) of what they mine, plus \(r[1]) and \(r[2]) further down")
-    }
-
-    var body: some View {
-        FitScroll {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(spacing: 12) {
-                    QRCode(text: link)
-                    Text(verbatim: link.replacingOccurrences(of: "https://", with: "")).font(.callout.monospaced()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                    HStack(spacing: 8) {
-                        CopyButton(title: "Copy link", value: link)
-                        if let tier = w.referrals?.tier, tier != "normal" {
-                            Text(verbatim: tier == "kol" ? "KOL" : "Strategic KOL").font(.caption.weight(.semibold))
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Color.orange.opacity(0.16), in: Capsule())
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                FinePrint(text: "When people you invite mine MLX, the network adds a bonus for you: \(rates[0]) of what they mine, \(rates[1]) one level down, \(rates[2]) two levels down. Nothing is taken from them, and it unlocks with their MLX.")
-                WalletCard {
-                    VStack(spacing: 10) {
-                        HStack(alignment: .top) {
-                            stat(w.referrals.map { "\($0.level(0))" }, "Invited")
-                            stat(w.referrals.map { "\($0.level(1))" }, "Level 2")
-                            stat(w.referrals.map { "\($0.level(2))" }, "Level 3")
-                        }
-                        Divider().opacity(0.4)
-                        HStack {
-                            Text("Bonus today").font(.callout).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(WalletFmt.mlx(Ledger.amount(w.referrals?.today ?? m.earning?.refToday))).monospacedDigit().contentTransition(.numericText())
-                        }
-                        HStack {
-                            Text("Bonus locked").font(.callout).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(WalletFmt.mlx(Ledger.amount(w.referrals?.locked ?? m.earning?.refLocked))).monospacedDigit().contentTransition(.numericText())
-                        }
-                    }
-                }
-                FinePrint(text: "Bonuses are paid while one of your own Macs has run MLX Node in the last 7 days, on a different network from theirs.")
-                if let by = w.referrals?.invitedBy {
-                    Text("Invited by \(by)").font(.callout).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.bottom, 4)
-            .animation(.smooth(duration: 0.3), value: w.referrals)
-        }
-        .task {
-            while !Task.isCancelled {
-                await w.refreshReferrals()
-                try? await Task.sleep(for: .seconds(30))
-            }
-        }
-    }
-
-    private func stat(_ value: String?, _ label: LocalizedStringKey) -> some View {
-        VStack(spacing: 2) {
-            Text(verbatim: value ?? "–").font(.system(size: 17, weight: .semibold, design: .rounded)).monospacedDigit().contentTransition(.numericText())
-            Text(label).font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-}

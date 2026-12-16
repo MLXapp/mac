@@ -246,7 +246,7 @@ extension SelfTest {
                 return 10
             }
         }
-        say("tour: home, a checked job, stopped and Deposit; light and dark, \(shots.n) pictures")
+        say("tour: the home states, the pages, the first run, the wallet's pages and Deposit; light and dark, \(shots.n) pictures")
         return 0
     }
 }
@@ -268,7 +268,7 @@ extension SelfTest {
         let json = #"{"units":2.5,"weight":2.5,"today":"412345","mined":"12483910","perDayCap":"20000000","perDayCapSmall":"20000000","score":0,"started":true,"seat":"dedicated","throttled":false,"macTier":"S","chip":"M5","seatTier":"S","seatName":"Core","seatNumber":2,"best":"S","maxTimes":20,"offers":[{"tier":"S","name":"Core","price":250,"units":2.5,"perDay":"20000000","fullPerDay":"20000000","times":20,"lockDays":10,"fits":"full"}]}"#
         guard let e = try? JSONDecoder().decode(HelloReply.Earning.self, from: Data(json.utf8)) else { return "the example seat didn't decode" }
         m.tourHome(earning: e, jobs: 128, tokens: 20_480, checked: 40, passed: 39)
-        guard m.phase == .ready, !EarnCard.shows(e) else { return "the home page isn't ready" }
+        guard m.phase == .ready else { return "the home page isn't ready" }
 
         // the panel on the popover's own material, in a borderless window as tall as the panel (CI's screen is shorter
         // than the panel, and a popover would be cut to fit it)
@@ -285,13 +285,40 @@ extension SelfTest {
         pw.makeKeyAndOrderFront(nil)
         defer { pw.orderOut(nil) }
         say("panel: \(Int(size.width)) × \(Int(size.height)) pt on a \(Int(NSScreen.main?.frame.height ?? 0)) pt tall screen")
-        await tourShot(pw, "home", scheme: scheme, dir: dir, say: say, shots: shots)
-        // the next job's answer matches other Macs': it slides into Done at the top
-        m.tourChecked()
-        await tourShot(pw, "home-checked", scheme: scheme, dir: dir, say: say, shots: shots)
-        m.tourStopped(true)
-        await tourShot(pw, "home-stopped", scheme: scheme, dir: dir, say: say, shots: shots)
-        m.tourStopped(false)
+        // 0.22: the example wallet first (the home screen shows it), then the home's states, then one of each page
+        let w = NativeWallet.shared
+        w.tourExample()
+        for t in AppModel.TourState.allCases {
+            m.tourState(t)
+            await tourShot(pw, "home-\(t.rawValue)", scheme: scheme, dir: dir, say: say, shots: shots)
+        }
+        m.tourState(.mining)
+        for (screen, name) in [(AppModel.Screen.network, "mining-activity"), (.limits, "this-mac"), (.settings, "settings")] {
+            m.go(screen)
+            await tourShot(pw, name, scheme: scheme, dir: dir, say: say, shots: shots)
+        }
+        m.go(.home, remember: false)
+        for step in AppModel.SetupStep.allCases {
+            m.setupGo(step)
+            await tourShot(pw, "first-run-\(step.rawValue + 1)", scheme: scheme, dir: dir, say: say, shots: shots)
+        }
+        m.tourEndSetup()
+
+        // the wallet's pages, with the example wallet (luca.mlx); nothing is read from mlx.app for it
+        m.go(.wallet)
+        let pages: [(NativeWallet.Page?, String)] = [
+            (nil, "wallet"), (.token("MLX"), "wallet-mlx"), (.locked, "wallet-locked"), (.activity, "wallet-activity"),
+            (.send, "wallet-send"), (.receive, "wallet-receive"), (.swap(buy: true), "wallet-swap"), (.seats, "wallet-seats"),
+            (.buySeat("M"), "wallet-buy-seat"), (.invite, "wallet-invite"), (.network, "wallet-network"), (.level(2), "wallet-level-2"),
+            (.person("maria.mlx"), "wallet-person"), (.phrase, "wallet-24-words"),
+        ]
+        for (page, name) in pages {
+            w.show(page)
+            await tourShot(pw, name, scheme: scheme, dir: dir, say: say, shots: shots)
+        }
+        m.go(.inbox)
+        await tourShot(pw, "alerts", scheme: scheme, dir: dir, say: say, shots: shots)
+        m.go(.home, remember: false)
         pw.orderOut(nil)
 
         // Deposit: opens without Touch ID or a passkey, the chosen coin plain to see

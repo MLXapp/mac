@@ -123,12 +123,46 @@ enum Ledger {
         let live: Bool?
         /// Epoch 0: one of the first wallets, with no upstream.
         let epoch0: Bool?
+        /// Your Network (mlx.app 15 Dec 2026): per level, people, mining now, the share it pays (percent; 0 = not paid
+        /// yet) and what it gave today (base units). Five levels; levels 4 and 5 pay once the ledger's cutover is live.
+        let network: [Level]?
+        let paidLevels: Int?
+        /// The share as it runs (mlx.app 15 Dec 2026, F-6): today settled + this hour so far (base units), its pace now
+        /// (base units a second) and when it was read (ms).
+        let todayLive: String?
+        let rate: Double?
+        let at: Double?
+        struct Level: Decodable, Equatable, Identifiable {
+            let level: Int
+            let people: Int
+            let mining: Int
+            let rate: Double
+            let today: String
+            let todayLive: String?
+            var id: Int { level }
+            /// Today with this hour's running share (falls back to the settled figure from an older mlx.app).
+            var now: String { todayLive ?? today }
+        }
+        /// Today with this hour's running share.
+        var todayNow: String? { todayLive ?? today }
+        /// Everyone in the network, all levels.
+        var people: Int { network.map { $0.reduce(0) { $0 + $1.people } } ?? (levels ?? []).reduce(0, +) }
+        /// Mining now, all levels (0 from an older mlx.app).
+        var miningNow: Int { (network ?? []).reduce(0) { $0 + $1.mining } }
+        /// "20%", "10%", "0.8%".
+        static func percent(_ v: Double) -> String {
+            let f = NumberFormatter()
+            f.numberStyle = .percent
+            f.maximumFractionDigits = 1
+            return f.string(from: NSNumber(value: v / 100)) ?? "\(v)%"
+        }
 
         /// Level shares for this tier, as shown ("20%", "4%", "0.8%"): the same table as lib/chain/curve.ts REF_BPS.
         var rates: [String] { Self.rates(tier) }
         static func rates(_ tier: String?) -> [String] {
             let bps: [Int]
-            switch tier { case "kol": bps = [2500, 500, 100]; case "strategic": bps = [3000, 600, 120]; default: bps = [2000, 400, 80] }
+            // Five levels from 15 Dec 2026 12:00 UTC (REFERRALS_V3_AT); the network rows carry the live table when known.
+            switch tier { case "kol": bps = [2500, 1000, 500, 200, 100]; case "strategic": bps = [3000, 1000, 500, 200, 100]; default: bps = [2000, 1000, 500, 200, 100] }
             return bps.map { b in
                 let f = NumberFormatter()
                 f.numberStyle = .percent
@@ -145,6 +179,8 @@ enum Ledger {
         let pending: String
         let rate: Double // MLX a second while a Mac works
         let state: String // mining | paused | waiting | idle
+        /// MLX mined today (UTC), base units: paid today + this day's unpaid hours, read in one go (mlx.app 15 Dec 2026).
+        let today: String?
         var pendingMLX: Decimal { Ledger.amount(pending) }
         var lockedMLX: Decimal { Ledger.amount(locked) }
     }
@@ -249,6 +285,8 @@ enum Ledger {
         let receive: String?
         let mlx: String?
         let node: Int?
+        /// The ledger transaction that credited it, once paid.
+        let ledgerTx: String?
         var expires: Date { Date(timeIntervalSince1970: expiresAt / 1000) }
     }
 
@@ -304,6 +342,53 @@ enum Ledger {
     }
     static func mining(name: String) async throws -> Mining { try await get("/api/account/\(name)/mining") }
     static func referrals(name: String) async throws -> Referrals { try await get("/api/referrals/\(name)") }
+
+    /// One level of the wallet's network (wallet-signed: only the wallet itself may read it).
+    struct NetworkPage: Decodable, Equatable {
+        struct Person: Decodable, Equatable, Identifiable {
+            let name: String
+            let invitedBy: String
+            let joined: Double
+            let state: String
+            let lastMined: Double?
+            let today: String
+            var id: String { name }
+        }
+        let level: Int
+        let people: Int
+        let rows: [Person]
+        let next: Int?
+    }
+    static func network(account: String, level: Int, chain: String, key: Curve25519.Signing.PrivateKey) async throws -> NetworkPage {
+        try await signed("GET", "/api/referrals/\(account)/network?level=\(level)", body: nil, account: account, chain: chain, key: key)
+    }
+
+    /// One person in the wallet's network (F-7, wallet-signed): the share their mining pays and what it gave today
+    /// (live) and all time, what they mined today, their seat, Macs and invites. Base units.
+    struct Person: Decodable, Equatable {
+        struct Seat: Decodable, Equatable { let id: Int; let tier: String; let name: String }
+        let name: String
+        let level: Int
+        let share: Double
+        let invitedBy: String?
+        let joined: Double
+        let state: String
+        let lastMined: Double?
+        let today: String
+        let allTime: String
+        let rate: Double
+        let minedToday: String
+        let seat: Seat?
+        let seats: Int
+        let macs: Int
+        let macsMining: Int
+        let invited: Int
+        let at: Double
+    }
+    static func person(account: String, who: String, chain: String, key: Curve25519.Signing.PrivateKey) async throws -> Person {
+        let q = who.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: ".-_"))) ?? who
+        return try await signed("GET", "/api/referrals/\(account)/person?who=\(q)", body: nil, account: account, chain: chain, key: key)
+    }
     static func token() async throws -> Token { try await get("/api/token") }
     static func chain() async -> String { (try? await get("/api/stats", as: Stats.self).chain) ?? "mlx-1" }
 
@@ -411,6 +496,14 @@ enum Ledger {
     static func invoice(_ id: String) async throws -> Invoice {
         struct R: Decodable { let invoice: Invoice }
         return try await get("/api/pay/\(id)", as: R.self).invoice
+    }
+
+    /// The payer pasted the transaction ID of a transfer the checkout didn't pick up (POST /api/pay/<id>/claim,
+    /// lib/pay/recover.ts claimByHash): "credited" or "review"; refusals come back as Failure.refused with the code
+    /// notFound | used | mismatch | retry | busy.
+    struct ClaimReply: Decodable { let status: String; let amount: String?; let token: String? }
+    static func claim(invoice id: String, tx: String) async throws -> ClaimReply {
+        try await post("/api/pay/\(id)/claim", json: try JSONSerialization.data(withJSONObject: ["tx": tx]))
     }
 
     /// What this Mac tells the ledger about itself when it buys a seat (lib/chain/ledger.ts sanitizeDevice).

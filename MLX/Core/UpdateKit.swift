@@ -298,6 +298,11 @@ struct UpdateFailure: LocalizedError {
     /// Which of these MLX apps are installed in /Applications or ~/Applications, with their paths and versions (0.11+):
     /// JSON `[{"bundleId", "path", "version"}]`. The sandboxed app can't read ~/Applications itself.
     func scanApps(_ bundleIDs: [String], withReply reply: @escaping (Data) -> Void)
+    /// Quit other running copies of MLX Node (0.21.1+): the sandboxed app can't (its quit request and its kill are
+    /// both refused), so a copy opened from the disk image left the old one running beside the new one, both with
+    /// the same device key. Each pid must be a running app.mlx.mac other than the caller; it gets SIGTERM, then
+    /// SIGKILL after 4 s. Replies with how many are gone.
+    func quitOthers(_ pids: [Int32], withReply reply: @escaping (Int) -> Void)
     /// Remove a prepared copy that won't be installed.
     func discard(_ staged: String, target: String, withReply reply: @escaping () -> Void)
     /// "MLXUpdater 0.9.0 (release)": the service is there and answers this app (the self-test asks).

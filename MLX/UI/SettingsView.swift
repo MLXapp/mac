@@ -1,93 +1,59 @@
 import SwiftUI
 
-/// Settings (0.11): six tabs across the top, like a Mac's own Settings window, so each one stays short and readable:
-/// General, Node (when MLX Node may work, this Mac, the ledger witness), Wallet, Notifications, Help (0.19: no Apps tab).
+/// Settings (0.22, board N22Settings): four tabs, General · Mining · Wallet · About. Wallet settings live only here.
+/// ⌘, opens it. The 0.21 For You and Network tabs are gone; a Mac that kept its local model finds it under About →
+/// Advanced.
 struct SettingsPanel: View {
     @EnvironmentObject var m: AppModel
-    @AppStorage("settings.tab") private var tab: Tab = .node
+    @AppStorage("settings.tab.v2") private var tab: Tab = .general
 
     enum Tab: String, CaseIterable, Identifiable {
-        case general, node, wallet, notifications, help
+        case general, mining, wallet, about
         var id: String { rawValue }
         var title: LocalizedStringKey {
             switch self {
             case .general: return "General"
-            case .node: return "Node"
+            case .mining: return "Mining"
             case .wallet: return "Wallet"
-            case .notifications: return "Alerts"
-            case .help: return "Help"
-            }
-        }
-        var icon: String {
-            switch self {
-            case .general: return "gearshape"
-            case .node: return "cpu"
-            case .wallet: return "wallet.pass"
-            case .notifications: return "bell.badge"
-            case .help: return "questionmark.circle"
+            case .about: return "About"
             }
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SubHeader(title: "Settings")
-            TabStrip(tab: $tab)
-            ScrollView {
-                Group {
-                    switch tab {
-                    case .general: GeneralTab()
-                    case .node: NodeTab()
-                    case .wallet: WalletTab()
-                    case .notifications: NotificationsTab()
-                    case .help: HelpTab()
-                    }
+        PanelPage {
+            VStack(alignment: .leading, spacing: 12) {
+                PageHeader(Text("Settings"))
+                Picker("Settings", selection: $tab.animation(.smooth(duration: 0.2))) {
+                    ForEach(Tab.allCases) { Text($0.title).tag($0) }
                 }
-                .id(tab)
-                .transition(.opacity)
-                .padding(.bottom, 4)
-                .scrollGutter()
+                .labelsHidden()
+                .pickerStyle(.segmented)
             }
-            .frame(maxHeight: 480)
-            .scrollerInMargin()
-            .animation(.smooth(duration: 0.3), value: tab)
-        }
-        .padding(16)
-    }
-}
-
-/// The tab strip: an icon over a short name, the chosen tab tinted. Every target is 56 × 48 pt.
-private struct TabStrip: View {
-    @Binding var tab: SettingsPanel.Tab
-    @Namespace private var ns
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(SettingsPanel.Tab.allCases) { t in
-                Button {
-                    withAnimation(.smooth(duration: 0.3)) { tab = t }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: t.icon).font(.system(size: 16, weight: .medium)).frame(height: 20)
-                        Text(t.title).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    .foregroundStyle(tab == t ? Color.accentColor : .secondary)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background {
-                        if tab == t {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor.opacity(0.12))
-                                .matchedGeometryEffect(id: "tab", in: ns)
-                        }
-                    }
-                    .contentShape(Rectangle())
+        } content: {
+            Group {
+                switch tab {
+                case .general: GeneralTab()
+                case .mining: MiningTab()
+                case .wallet: WalletTab()
+                case .about: AboutTab()
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(t.title)
-                .accessibilityAddTraits(tab == t ? .isSelected : [])
             }
+            .id(tab)
+            .transition(.opacity)
+            .onAppear { m.refreshLoginItem() }
+        } footer: {
+            Group {
+                switch tab {
+                case .general: Text("Banners follow these switches. Everything also shows in Alerts.")
+                case .mining: Text("Mining starts and stops with the button on the home page.")
+                case .wallet: Text("The 24 words are sealed in this Mac's keychain. Removing the wallet needs the words or a passkey to bring it back.")
+                case .about: Text("MLX is not affiliated with Apple Inc.")
+                }
+            }
+            .font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(3)
-        .glassTrack(cornerRadius: 12)
     }
 }
 
@@ -96,126 +62,170 @@ private struct TabStrip: View {
 private struct GeneralTab: View {
     @EnvironmentObject var m: AppModel
     @ObservedObject private var hub = Hub.shared
+    @ObservedObject private var news = WalletNews.shared
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SettingsGroup("Startup") {
-                Toggle(isOn: Binding(get: { m.launchAtLogin }, set: { m.launchAtLogin = $0 })) {
-                    SettingsLabel("Open MLX Node when you log in", "It starts in the menu bar, ready to work when you let it.")
-                }
-                .toggleStyle(.switch)
+        PanelList {
+            PanelRow(Text("Start MLX Node at login"), trailing: {
+                Toggle("Start MLX Node at login", isOn: Binding(get: { m.launchAtLogin }, set: { m.launchAtLogin = $0 })).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            })
+            PanelRow(Text("Language"), value: Text(verbatim: Self.language), chevron: true, divider: false) {
+                // macOS keeps each app's language: System Settings → General → Language & Region → Applications
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension")!)
             }
-            SettingsGroup("Updates") {
-                Toggle(isOn: $hub.autoUpdate) {
-                    SettingsLabel("Update automatically", "MLX Node installs a new version on its own while the panel is closed.")
-                }
-                .toggleStyle(.switch)
-            }
-            SettingsGroup("Look") {
-                SettingsLabel("Follows your Mac", "Light or dark, with the system's appearance and accent colour.")
-            }
-            SettingsGroup("About") {
-                InfoRow("Version", SystemInfo.appVersion)
-                InfoRow("This Mac", SystemInfo.name)
-            }
-            Button(role: .destructive) { NSApp.terminate(nil) } label: {
-                Label("Quit MLX Node", systemImage: "power").frame(maxWidth: .infinity)
-            }
-            .controlSize(.large)
-            .keyboardShortcut("q")
         }
+        GroupLabel(Text("Banners"))
+        PanelList {
+            PanelRow(Text("Wallet"), subtitle: Text("Top-ups, sends, unlocks"), trailing: {
+                Toggle("Wallet", isOn: Binding(get: { news.enabled }, set: { news.setEnabled($0) })).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            })
+            PanelRow(Text("News from MLX"), divider: false, trailing: {
+                Toggle("News from MLX", isOn: $hub.notifyNews).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            })
+        }
+        if news.denied {
+            Text("Allow MLX Node in System Settings → Notifications to see banners.")
+                .font(.system(size: 11)).foregroundStyle(.orange).padding(.horizontal, 2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The language MLX Node shows, in that language ("English", "Deutsch").
+    static var language: String {
+        let code = Bundle.main.preferredLocalizations.first ?? "en"
+        return Locale(identifier: code).localizedString(forIdentifier: code)?.capitalized ?? code
     }
 }
 
-private struct NodeTab: View {
+/// Settings → Mining: when this Mac may mine, this Mac, its seat.
+private struct MiningTab: View {
     @EnvironmentObject var m: AppModel
+    @ObservedObject private var w = NativeWallet.shared
+    @State private var linking = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SettingsGroup("When MLX Node may work") { LimitsForm() }
-            SettingsGroup("This Mac") {
-                InfoRow("Chip", "Apple \(SystemInfo.chip)")
-                InfoRow("Memory", String(localized: "\(SystemInfo.memoryGB) GB"))
-                InfoRow("System", SystemInfo.os)
-                InfoRow("Key", m.key?.kind.rawValue ?? "–")
-                InfoRow("Device ID", m.deviceID.isEmpty ? "–" : String(m.deviceID.prefix(8)) + "…" + String(m.deviceID.suffix(6)), mono: true)
-                if let c = m.calibration { InfoRow("Speed", String(localized: "\(Int(c.tokPerSec.rounded())) tok/s")) }
-                Button(m.calibration == nil ? "Measure this Mac" : "Measure again") { Task { _ = await m.calibrate() } }
+        ThisMacLimits()
+        PanelList {
+            PanelRow(Text("This Mac"), value: Text(verbatim: "\(SystemInfo.productName) · \(SystemInfo.chip)"), chevron: true) { m.go(.limits) }
+            PanelRow(Text("Seat"), value: Text(verbatim: seatText), chevron: true, divider: w.name != nil && !w.thisMacLinked) { m.openNodes() }
+            if w.name != nil && !w.thisMacLinked {
+                PanelRow(Text(linking ? "Linking…" : "Link This Mac to \(w.name ?? "")"), chevron: true, divider: false) {
+                    linking = true
+                    m.connect()
+                    Task { try? await Task.sleep(for: .seconds(2)); linking = false }
+                }
             }
-            SettingsGroup("Ledger witness") { WitnessRows() }
         }
+    }
+
+    private var seatText: String {
+        guard let e = m.earning else { return m.account == nil ? String(localized: "No wallet yet") : "" }
+        if e.dedicated, let t = e.seatName, let n = e.seatNumber { return "\(t) #\(n)" }
+        return e.seatTitle
     }
 }
 
+/// Settings → About: the version, updates, feedback, the legal pages, and Advanced (the ledger witness; the local
+/// model only on a Mac that had it before 0.22).
+private struct AboutTab: View {
+    @EnvironmentObject var m: AppModel
+    @ObservedObject private var hub = Hub.shared
+    @ObservedObject private var updater = AppModel.shared.updater
+    @State private var advanced = false
+    @State private var checking = false
+
+    var body: some View {
+        PanelList {
+            PanelRow(Text(verbatim: "MLX Node \(SystemInfo.appVersion)").fontWeight(.semibold))
+            PanelRow(Text("Update automatically"), trailing: {
+                Toggle("Update automatically", isOn: $hub.autoUpdate).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            })
+            PanelRow(checkTitle, chevron: true, divider: false) {
+                if m.updateAvailable {
+                    updater.update(to: m.latest?.version ?? "", size: m.latest?.size, model: m)
+                    m.go(.home)
+                } else {
+                    checking = true
+                    Task { await m.heartbeat(); checking = false }
+                }
+            }
+        }
+        PanelList {
+            PanelRow(Text("Send Feedback"), chevron: true) { m.go(.feedback) }
+            PanelRow(Text("Terms, Privacy, Risks"), external: true) { NSWorkspace.shared.open(URL(string: "https://mlx.app/terms")!) }
+            PanelRow(Text("Help"), external: true) { NSWorkspace.shared.open(URL(string: "https://mlx.app/support")!) }
+            PanelRow(Text("Advanced"), chevron: !advanced, divider: false) { withAnimation(.smooth(duration: 0.3)) { advanced.toggle() } }
+        }
+        if advanced { advancedRows }
+    }
+
+    private var checkTitle: Text {
+        if checking { return Text("Checking…") }
+        if m.updateAvailable { return Text("Update to \(m.latest?.version ?? "")") }
+        return Text("Check for Updates")
+    }
+
+    private var advancedRows: some View {
+            VStack(alignment: .leading, spacing: 12) {
+                if OwnerService.kept {
+                    PanelList {
+                        PanelRow(Text("Local model"), value: Text(verbatim: OwnerService.shared.model.pick.name), chevron: true, divider: false) { m.go(.forYou) }
+                    }
+                }
+                PanelCard { WitnessRows() }
+                PanelList {
+                    PanelRow(Text("Quit MLX Node"), divider: false) { NSApp.terminate(nil) }
+                }
+            }
+            .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+}
+
+/// Settings → Wallet: Touch ID, the 24 words, a passkey, the Macs, the US confirmation, removing it from this Mac.
 private struct WalletTab: View {
     @EnvironmentObject var m: AppModel
     @ObservedObject private var w = NativeWallet.shared
+    @State private var confirmForget = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SettingsGroup("Wallet") {
-                HStack(spacing: 10) {
-                    if let n = w.name { WalletAvatar(name: n, size: 30) }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(w.name == nil ? "No wallet on this Mac yet" : "On this Mac").font(.callout).foregroundStyle(.secondary)
-                        (w.name.map { Text($0) } ?? Text("Create one or sign in")).font(.body.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+        if w.name == nil {
+            PanelList {
+                PanelRow(Text("Add a Wallet…").fontWeight(.semibold), value: Text("Create or sign in"), chevron: true, divider: false) { m.openWallet(returnTo: .settings) }
+            }
+        } else {
+            PanelList {
+                PanelRow(Text("Ask for Touch ID again after"), trailing: {
+                    Picker("Ask for Touch ID again after", selection: $w.sessionMinutes) {
+                        ForEach(NativeWallet.sessionChoices, id: \.self) { Text(SessionLabel.text($0)).tag($0) }
                     }
-                    Spacer()
-                    Button(w.name == nil ? "Set up" : "Open") { m.openWallet(returnTo: .settings) }
-                }
-                if w.name != nil {
-                    LinkRow("Wallet settings", "Your 24 words, passkey, Macs, removing it from this Mac") { m.openWallet(returnTo: .settings, page: .settings) }
+                    .labelsHidden().fixedSize()
+                })
+                PanelRow(Text("Show the 24 Words…"), chevron: true) { m.openWallet(returnTo: .settings, page: .phrase) }
+                if Passkey.available {
+                    PanelRow(Text("Save a Passkey…"), chevron: true, divider: false) { Task { await w.savePasskey() } }
                 }
             }
-            SettingsGroup("Mining") {
-                InfoRow("This Mac mines for", m.account ?? String(localized: "No wallet yet"))
-                if w.name != nil && !w.thisMacLinked {
-                    Button("Link this Mac to \(w.name ?? "")") { m.connect() }
-                }
-                Button(m.account == nil ? "Connect in the browser instead" : "Change in the browser") { m.connect(inBrowser: true) }.buttonStyle(.link)
+            PanelList {
+                PanelRow(Text("All Your Macs"), value: w.companion.map { Text(verbatim: "\($0.macs.count)") }, chevron: true) { m.openWallet(returnTo: .settings, page: .macs) }
+                PanelRow(Text("Buying MLX and seats"), value: Text(attestText), divider: false)
             }
-            SettingsGroup("Your keys") {
-                SettingsLabel("Kept in this Mac's keychain", "The wallet's 24 words are sealed in this Mac's keychain and shared only with other MLX apps on this Mac. Sending and showing the words ask for Touch ID or your Mac's password.")
+            PanelList {
+                PanelRow(Text("Remove Wallet From This Mac…"), chevron: true, destructive: true, divider: false) { confirmForget = true }
+            }
+            .task { await w.checkAttestedQuietly() }
+            .alert(Text("Remove \(w.name ?? String(localized: "the wallet")) from this Mac?"), isPresented: $confirmForget) {
+                Button("Cancel", role: .cancel) {}
+                Button("Remove", role: .destructive) { w.forget() }
+            } message: {
+                Text("Make sure you have its 24 words or a passkey. Other MLX apps on this Mac sign out too.")
             }
         }
     }
-}
 
-private struct NotificationsTab: View {
-    @ObservedObject private var news = WalletNews.shared
-    @ObservedObject private var hub = Hub.shared
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SettingsGroup("Banners") {
-                Toggle(isOn: Binding(get: { news.enabled }, set: { news.setEnabled($0) })) {
-                    SettingsLabel("Wallet", "Money received, deposits, seats and withdrawals.")
-                }
-                .toggleStyle(.switch)
-                Toggle(isOn: $hub.notifyApps) {
-                    SettingsLabel("Updates", "When a new version of MLX Node is ready.")
-                }
-                .toggleStyle(.switch)
-                Toggle(isOn: $hub.notifyNews) {
-                    SettingsLabel("News from MLX", "Announcements about the network and the apps.")
-                }
-                .toggleStyle(.switch)
-                if news.denied {
-                    Text("Allow MLX Node in System Settings → Notifications to see banners.")
-                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            SettingsLabel("The bell keeps everything", "Every notice also stays in MLX Node's notification centre, banners or not.")
-        }
-    }
-}
-
-private struct HelpTab: View {
-    @EnvironmentObject var m: AppModel
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SettingsGroup("Help") {
-                LinkRow("Send feedback", "Something got in the way? We read every note.") { m.go(.feedback) }
-                LinkRow("Write to support", verbatim: "support@mlx.app") { NSWorkspace.shared.open(URL(string: "mailto:support@mlx.app")!) }
-                LinkRow("Guides", verbatim: "mlx.app/learn", external: true) { NSWorkspace.shared.open(URL(string: "https://mlx.app/learn")!) }
-                LinkRow("Developer docs", verbatim: "docs.mlx.app", external: true) { NSWorkspace.shared.open(URL(string: "https://docs.mlx.app")!) }
-            }
+    private var attestText: String {
+        switch w.attested {
+        case true?: return String(localized: "Confirmed: not a US person")
+        case false?: return String(localized: "Not confirmed yet")
+        case nil: return String(localized: "Asked once")
         }
     }
 }
@@ -321,7 +331,7 @@ struct LinkRow: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hoverRow)
     }
 }
 

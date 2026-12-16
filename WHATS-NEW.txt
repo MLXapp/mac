@@ -1,2 +1,8 @@
-Each finished job now brings the next one with it, so your Mac waits less between jobs.
-The panel is simpler: Now (what your Mac is running and how fast), Done (today's jobs and the last ones, each checked against other Macs) and Mined (today and locked).
+MLX Node is now a miner. The home page shows whether your Mac is mining (a green dot), how many tokens a second it makes and the MLX it mined today, counting up every second, with your seat and your wallet open under them.
+Pause and Start are one button at the top. Mining starts at the end of the first run, and "Pause while I use the Mac" is in Settings → Mining.
+The first run is three steps: what this Mac joins, your wallet, and you're mining.
+Your wallet is on the home page: MLX, Locked MLX, USDC, then Top Up, Swap, Send and Receive, and your recent activity with a link to wallet.mlx.app.
+Invite Friends shows your network five levels deep: who joined, who is mining now, your share from each person and what it gave you today, counting live. Click a person to see their page.
+Wallet pictures are the same as on the explorer.
+Settings has four tabs: General, Mining, Wallet and About.
+The panel is quicker, and everything you can click lights up under the cursor.

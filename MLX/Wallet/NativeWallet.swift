@@ -16,7 +16,7 @@ final class NativeWallet: ObservableObject {
 
     /// Pages inside the wallet, pushed and popped with a slide.
     enum Page: Hashable {
-        case token(String), locked, activity, seats, seat(Int), buySeat(String), send, receive, deposit, swap(buy: Bool), settings, phrase, macs, invite
+        case token(String), locked, activity, seats, seat(Int), buySeat(String), send, receive, deposit, swap(buy: Bool), settings, phrase, macs, invite, network, level(Int), person(String)
     }
 
     @Published private(set) var name: String? = NativeWallet.savedName()
@@ -44,6 +44,10 @@ final class NativeWallet: ObservableObject {
     @Published private(set) var loaded = false
     @Published private(set) var loadError: String?
     @Published var path: [Page] = []
+    /// The home screen's Create Wallet (0.22): the wallet opens straight on Create a wallet, not on the choice.
+    var startCreate = false
+    /// A name for Send to start with, once (a person's page in Your Network).
+    var sendTo: String?
     /// How many of `path`'s pages were opened from outside the wallet (0.18.1): 0 when the wallet's home was opened,
     /// 1 when a page was opened straight from elsewhere (Seats from the panel's home, a seat to buy from Upgrade, Wallet
     /// settings from Settings…). Back from those leaves the wallet for the screen that opened them.
@@ -121,21 +125,38 @@ final class NativeWallet: ObservableObject {
     }
 
     var hasWallet: Bool { name != nil }
+    /// The wallet whose public figures the home screen shows: this Mac's own wallet, else the one it mines for
+    /// (a Mac linked from another device, without the wallet's keys here).
+    var readName: String? { name ?? AppModel.shared.account }
     var keysAvailable: Bool { keys != nil }
     var mlxAddress: String? { account?.pk ?? keys?.mlxPublicKey }
 
     // MARK: navigation
 
+    /// A step inside a page's flow (0.21.2: form → review → done, "a step is a page that slides in"): the header shows
+    /// its title and its back goes to the step before, not out of the page. Set by the page; nil on its first step.
+    @Published var step: FlowStep?
+    struct FlowStep {
+        let title: String
+        let back: (() -> Void)?
+    }
+
     func push(_ p: Page) {
+        step = nil
         forward = true
-        withAnimation(.smooth(duration: 0.36)) { path.append(p) }
+        withAnimation(PanelMotion.page) { path.append(p) }
     }
     func pop() {
+        step = nil
         forward = false
-        withAnimation(.smooth(duration: 0.36)) { _ = path.popLast() }
+        withAnimation(PanelMotion.page) { _ = path.popLast() }
     }
     /// The back button: one page back inside the wallet, or out to the screen that opened this page.
     func back() {
+        if let s = step {
+            if let b = s.back { b(); return }
+            step = nil
+        }
         if path.count <= entry || path.isEmpty {
             AppModel.shared.go(AppModel.shared.walletReturn, remember: false)
         } else {
@@ -145,14 +166,16 @@ final class NativeWallet: ObservableObject {
     /// Done after a flow: back to the page the wallet was opened on (its home, or the page opened from elsewhere); from
     /// that page itself, out to the screen that opened it.
     func popToRoot() {
+        step = nil
         if entry > 0 && path.count <= entry {
             AppModel.shared.go(AppModel.shared.walletReturn, remember: false)
             return
         }
         forward = false
-        withAnimation(.smooth(duration: 0.36)) { path = Array(path.prefix(entry)) }
+        withAnimation(PanelMotion.page) { path = Array(path.prefix(entry)) }
     }
     func show(_ p: Page?) {
+        step = nil
         forward = true
         path = p.map { [$0] } ?? []
         entry = p == nil ? 0 : 1
@@ -169,8 +192,9 @@ final class NativeWallet: ObservableObject {
 
     // MARK: life
 
-    /// The wallet page is on screen: refresh now and keep refreshing while it is.
+    /// The panel is open (0.22: the home screen shows the wallet): refresh now and keep refreshing while it is.
     func start() {
+        if tourMode { return }
         if let n = Self.savedName() { name = n }
         guard loops.isEmpty else { Task { await refresh() }; return }
         loops = [
@@ -186,7 +210,58 @@ final class NativeWallet: ObservableObject {
                     try? await Task.sleep(for: .seconds(15))
                 }
             },
+            // the home screen's Invite Friends line and the invite pages: the share as it runs (0.22.3, F-6); between
+            // reads it counts on at the pace mlx.app gave
+            Task { [weak self] in
+                while !Task.isCancelled {
+                    await self?.refreshReferrals()
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            },
         ]
+    }
+
+    /// The panel tour (`--selftest-tour`): an example wallet, luca.mlx, with example balances and activity; nothing is
+    /// read from or sent to mlx.app for it, and nothing is saved.
+    private(set) var tourMode = false
+    func tourExample() {
+        tourMode = true
+        stop()
+        let now = Date().timeIntervalSince1970 * 1000
+        let day = 86_400_000.0
+        let acct = #"{"name":"luca.mlx","pk":"\#(String(repeating: "ab", count: 32))","nonce":12,"bal":{"MLX":"113292769","USDC":"25000000"},"locks":[{"amount":"3250000","until":\#(now + 10 * day),"kind":"compute"},{"amount":"4810000","until":\#(now + 11 * day),"kind":"compute"},{"amount":"5960000","until":\#(now + 12 * day),"kind":"compute"},{"amount":"5120000","until":\#(now + 13 * day),"kind":"compute"},{"amount":"28980000","until":\#(now + 19 * day),"kind":"compute"}],"nodes":[2]}"#
+        func tx(_ hash: String, _ from: String, _ ts: Double, _ body: String, _ effects: String) -> String {
+            #"{"hash":"\#(hash)","status":"applied","tx":{"from":"\#(from)","ts":\#(ts),"body":\#(body)},"effects":\#(effects)}"#
+        }
+        let txs = "[" + [
+            tx("t1", "maria.mlx", now - 1 * day, #"{"type":"transfer","to":"luca.mlx","token":"MLX","amount":"25000000"}"#, #"[{"kind":"transfer","token":"MLX","from":"maria.mlx","to":"luca.mlx","amount":"25000000"}]"#),
+            tx("t2", "luca.mlx", now - 3 * day, #"{"type":"swap","tokenIn":"USDC","amountIn":"1000000"}"#, #"[{"kind":"transfer","token":"MLX","from":"treasury.mlx","to":"luca.mlx","amount":"80000000"},{"kind":"transfer","token":"USDC","from":"luca.mlx","to":"treasury.mlx","amount":"1000000"}]"#),
+            tx("t3", "bridge.mlx", now - 3 * day, #"{"type":"deposit","to":"luca.mlx","token":"USDC","amount":"100000000"}"#, #"[{"kind":"transfer","token":"USDC","from":"bridge.mlx","to":"luca.mlx","amount":"100000000"}]"#),
+            tx("t4", "luca.mlx", now - 10 * day, #"{"type":"bind_device"}"#, "[]"),
+        ].joined(separator: ",") + "]"
+        let d = JSONDecoder()
+        name = "luca.mlx"
+        account = try? d.decode(Ledger.Account.self, from: Data(acct.utf8))
+        activity = (try? d.decode([Ledger.TxItem].self, from: Data(txs.utf8))) ?? []
+        market = try? d.decode(Ledger.Token.self, from: Data(#"{"price":0.0125,"buyPrice":0.01288,"sellPrice":0.01,"change":null}"#.utf8))
+        offers = (try? d.decode([Ledger.SeatOffer].self, from: Data(#"[{"tier":"N","name":"Nano","price":50,"perDay":4,"perHour":0.1667,"lockDays":20},{"tier":"T","name":"Lite","price":100,"perDay":8,"perHour":0.3333,"lockDays":14},{"tier":"S","name":"Core","price":250,"perDay":20,"perHour":0.8333,"lockDays":10},{"tier":"M","name":"Pro","price":1000,"perDay":80,"perHour":3.3333,"lockDays":7},{"tier":"L","name":"Ultra","price":4000,"perDay":320,"perHour":13.3333,"lockDays":3}]"#.utf8))) ?? []
+        referrals = try? d.decode(Ledger.Referrals.self, from: Data(#"{"tier":"normal","levels":[12,23,31,19,10],"today":"98000","todayLive":"120000","rate":3.2,"at":\#(now),"locked":"9610000","earned":"38400000","paidLevels":5,"network":[{"level":1,"people":12,"mining":8,"rate":20,"today":"41000","todayLive":"52100"},{"level":2,"people":23,"mining":14,"rate":10,"today":"31000","todayLive":"38900"},{"level":3,"people":31,"mining":16,"rate":5,"today":"15000","todayLive":"18500"},{"level":4,"people":19,"mining":8,"rate":2,"today":"6000","todayLive":"7200"},{"level":5,"people":10,"mining":4,"rate":1,"today":"2700","todayLive":"3300"}]}"#.utf8))
+        mining = try? d.decode(Ledger.Mining.self, from: Data(#"{"at":\#(now),"locked":"48120000","pending":"64000","rate":0.0000096,"state":"mining"}"#.utf8))
+        attested = true
+        loaded = true
+        loadError = nil
+    }
+
+    /// The tour's example level (names from the boards; nothing is read from mlx.app).
+    private static func tourLevel(_ level: Int) -> Ledger.NetworkPage? {
+        let now = Date().timeIntervalSince1970 * 1000
+        let rows: [(String, String, String, String)] = level == 1
+            ? [("maria.mlx", "luca.mlx", "mining", "16670"), ("jonas.mlx", "luca.mlx", "mining", "12500"), ("ines.mlx", "luca.mlx", "mining", "8330")]
+            : [("diego.mlx", "maria.mlx", "mining", "8330"), ("hana.mlx", "jonas.mlx", "mining", "6250"), ("omar.mlx", "maria.mlx", "mining", "4170"),
+               ("lucia.mlx", "ines.mlx", "mining", "4170"), ("felix.mlx", "jonas.mlx", "mining", "3330"), ("mei.mlx", "jonas.mlx", "idle", "1040")]
+        let list = rows.map { #"{"name":"\#($0.0)","invitedBy":"\#($0.1)","joined":\#(now - 10 * 86_400_000),"state":"\#($0.2)","lastMined":\#(now - 86_400_000),"today":"\#($0.3)"}"# }
+        let people = level == 1 ? 12 : 23
+        return try? JSONDecoder().decode(Ledger.NetworkPage.self, from: Data(#"{"level":\#(level),"people":\#(people),"rows":[\#(list.joined(separator: ","))]}"#.utf8))
     }
 
     func stop() {
@@ -200,7 +275,7 @@ final class NativeWallet: ObservableObject {
         async let off = try? Ledger.seatOffers()
         if let t = await tok { market = t }
         if let o = await off, !o.isEmpty { offers = o }
-        guard let name else { loaded = true; return }
+        guard let name = readName else { loaded = true; return }
         do {
             let (a, txs) = try await Ledger.activity(name: name, count: 40)
             withAnimation(.smooth(duration: 0.3)) {
@@ -217,13 +292,30 @@ final class NativeWallet: ObservableObject {
     }
 
     func refreshMining() async {
-        guard let name, let m = try? await Ledger.mining(name: name) else { return }
+        guard let name = readName, let m = try? await Ledger.mining(name: name) else { return }
         mining = m
+    }
+
+    /// One level of Your Network (wallet-signed, so only with the wallet open); nil while locked or on a failure.
+    func networkLevel(_ level: Int) async -> Ledger.NetworkPage? {
+        if tourMode { return Self.tourLevel(level) }
+        guard let name, let k = keys else { return nil }
+        return try? await Ledger.network(account: name, level: level, chain: chain, key: k.mlx)
+    }
+
+    /// One person in the network (F-7; wallet-signed, so only with the wallet open).
+    func networkPerson(_ who: String) async -> Ledger.Person? {
+        if tourMode {
+            let now = Date().timeIntervalSince1970 * 1000
+            return try? JSONDecoder().decode(Ledger.Person.self, from: Data(#"{"name":"\#(who)","level":1,"share":20,"invitedBy":"luca.mlx","joined":\#(now - 10 * 86_400_000),"state":"mining","lastMined":\#(now),"today":"16670","allTime":"1842100","rate":0.4,"minedToday":"83350","seat":{"id":7,"tier":"S","name":"Core"},"seats":1,"macs":1,"macsMining":1,"invited":6,"at":\#(now)}"#.utf8))
+        }
+        guard let name, let k = keys else { return nil }
+        return try? await Ledger.person(account: name, who: who, chain: chain, key: k.mlx)
     }
 
     /// The Invite page's figures (public; recounted by mlx.app every 10 minutes).
     func refreshReferrals() async {
-        guard let name, let r = try? await Ledger.referrals(name: name) else { return }
+        guard let name = readName, let r = try? await Ledger.referrals(name: name) else { return }
         withAnimation(.smooth(duration: 0.3)) { referrals = r }
     }
 
@@ -464,7 +556,7 @@ final class NativeWallet: ObservableObject {
         attested = r.attested ?? true
     }
 
-    /// The confirmation status, only if the wallet is already open (0.18.1, Deposit and Receive never ask for
+    /// The confirmation status, only if the wallet is already open (0.18.1: Deposit and Receive never ask for
     /// Touch ID or a passkey). Unknown otherwise: mlx.app answers "attest" if a purchase needs it, and the card asks then.
     func checkAttestedQuietly() async {
         guard attested == nil, let name, let keys else { return }
@@ -502,6 +594,8 @@ final class NativeWallet: ObservableObject {
         let amount: String?
         let positive: Bool
         let failed: Bool
+        /// The amount without its token ("+25", "+0.4123"), for a page that is about one token (0.21.2).
+        var value: String? = nil
     }
 
     func line(_ t: Ledger.TxItem) -> Line {
@@ -514,12 +608,13 @@ final class NativeWallet: ObservableObject {
             if e.from == me { net[token, default: 0] -= a }
         }
         let main = net.filter { $0.value != 0 }.max { abs(($0.value as NSDecimalNumber).doubleValue) < abs(($1.value as NSDecimalNumber).doubleValue) }
-        let amount = main.map { ($0.value > 0 ? "+" : "−") + WalletFmt.amount(abs($0.value), token: $0.key) + " " + $0.key }
+        let value = main.map { ($0.value > 0 ? "+" : "−") + WalletFmt.short(abs($0.value), token: $0.key) }
+        let amount = main.map { ($0.value > 0 ? "+" : "−") + WalletFmt.short(abs($0.value), token: $0.key) + " " + $0.key }
         let positive = (main?.value ?? 0) > 0
         let b = t.tx.body
         let mine = t.tx.from == me
         let failed = t.status == "failed"
-        func L(_ icon: String, _ title: String, _ pos: Bool? = nil) -> Line { Line(icon: icon, title: title, amount: failed ? nil : amount, positive: pos ?? positive, failed: failed) }
+        func L(_ icon: String, _ title: String, _ pos: Bool? = nil) -> Line { Line(icon: icon, title: title, amount: failed ? nil : amount, positive: pos ?? positive, failed: failed, value: failed ? nil : value) }
         let someone = String(localized: "a wallet")
         switch b.type {
         case "create_account": return L("sparkles", String(localized: "Wallet created"))
@@ -568,11 +663,20 @@ enum WalletFmt {
         return (d != 0 && abs(n.doubleValue) < 0.01 ? smallF : usdF).string(from: n) ?? "\(d)"
     }
     static func mlx(_ d: Decimal) -> String { amount(d, token: "MLX") }
+    /// Activity lines (0.21.2 boards): no trailing zeros, at most 4 decimals for MLX and 2 for dollars ("+25", "+0.4123").
+    static func short(_ d: Decimal, token: String) -> String {
+        let n = NSDecimalNumber(decimal: d)
+        if token != "MLX", abs(n.doubleValue) >= 0.01 { return shortUsd.string(from: n) ?? "\(d)" }
+        return (abs(n.doubleValue) > 0 && abs(n.doubleValue) < 0.0001 ? smallF : shortMlx).string(from: n) ?? "\(d)"
+    }
+    private static let shortMlx = f(0, 4)
+    private static let shortUsd = f(0, 2)
     static func usd(_ x: Double, digits: Int = 2) -> String {
         let f = NumberFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.numberStyle = .decimal
         f.groupingSeparator = ","
+        f.usesGroupingSeparator = true
         f.minimumFractionDigits = digits
         f.maximumFractionDigits = digits
         return "$" + (f.string(from: NSNumber(value: x)) ?? String(format: "%.\(digits)f", x))

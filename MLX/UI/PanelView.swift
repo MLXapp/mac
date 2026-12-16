@@ -15,7 +15,7 @@ struct PanelView: View {
 
     private var key: String {
         if m.screen != .home { return "\(m.screen)" }
-        return m.phase != .ready || m.setupOpen ? "setup" : "home"
+        return m.showsSetup ? "setup" : "home"
     }
 
     var body: some View {
@@ -28,7 +28,7 @@ struct PanelView: View {
         }
         .frame(width: PanelView.width)
         .clipped()
-        .animation(.smooth(duration: 0.38), value: key)
+        .animation(PanelMotion.page, value: key)
         // 0.18.1 ("a little bit less see through so that it is easier to read"): a layer of the window colour
         // under everything, arrow included, over the popover's own glass (a fill, never an opacity on an ancestor,
         // so the blur behind stays)
@@ -41,13 +41,19 @@ struct PanelView: View {
         switch m.screen {
         case .settings: SettingsPanel()
         case .feedback: FeedbackPanel()
-        case .upgrade: UpgradePanel()
+        case .upgrade:
+            // 0.21.2: the upgrade page became the wallet's Seats list (spec §15.3)
+            Color.clear.onAppear { m.openNodes() }
         case .connect: ConnectPanel()
         case .invite: InvitePanel()
         case .wallet: WalletPanel()
         case .inbox: InboxPanel()
+        case .forYou: ForYouPage()
+        case .network: MiningActivityPage()
+        case .limits: ThisMacPage()
+        case .connectAgent: ConnectAgentPage()
         case .home:
-            if m.phase != .ready || m.setupOpen { SetupPanel() } else { MenuView() }
+            if m.showsSetup { SetupPanel() } else { MinerHome() }
         }
     }
 }
@@ -69,14 +75,7 @@ struct SubHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button {
-                m.goBack(fallback: back)
-            } label: {
-                Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)).frame(width: 26, height: 26).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .keyboardShortcut(.cancelAction)
+            BackButton { m.goBack(fallback: back) }
             title.font(.title3.weight(.semibold))
             Spacer()
         }
