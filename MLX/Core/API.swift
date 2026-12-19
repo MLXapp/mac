@@ -428,7 +428,12 @@ struct Job: Decodable, Sendable, Identifiable {
 }
 /// No job comes with `reason`; free seats get AI jobs now and then, so mlx.app may say when to ask again (`retryIn`,
 /// seconds) and that this Mac is `throttled` (0.9.2).
-struct JobReply: Decodable { let job: Job?; let reason: String?; let retryIn: Double?; let throttled: Bool? }
+struct JobReply: Decodable {
+    let job: Job?; let reason: String?; let retryIn: Double?; let throttled: Bool?
+    /// How long mlx.app held this request on purpose before answering (0.22.5: the free seat's gap, the hand-out pacing),
+    /// so the wallet page's round trip counts only the trip.
+    var heldMs: Double? = nil
+}
 
 struct ResultBody: Encodable {
     let job: String, outHash: String, tokens: Int, promptTokens: Int, tokPerSec: Double, ttftMs: Int, ms: Int, stop: String, text: String

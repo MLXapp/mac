@@ -72,7 +72,10 @@ struct SeatsPage: View {
     }
 
     private var footnote: String {
-        String(localized: "A seat gives your Mac a higher mining rate and jobs non-stop. It is not a stake and pays nothing up front.")
+        if Ledger.salesLive() {
+            return String(localized: "A seat gives your Mac a higher mining rate and jobs non-stop. It is not a stake and pays nothing up front. Half of what you pay for a seat goes to the people who brought you to MLX. The other half goes to the network's treasury.")
+        }
+        return String(localized: "A seat gives your Mac a higher mining rate and jobs non-stop. It is not a stake and pays nothing up front.")
     }
 
     private var footnoteOld: String {
@@ -159,6 +162,7 @@ struct BuySeatPage: View {
     @State private var info: Ledger.PayInfo?
     @State private var chain = "solana"
     @State private var coin = "USDC"
+    @State private var seatQuote: Ledger.SeatQuote?
     @State private var invoice: Ledger.Invoice?
     @State private var busy = false
     @State private var error: String?
@@ -219,6 +223,10 @@ struct BuySeatPage: View {
             await w.checkAttestedQuietly()
             info = try? await Ledger.payInfo()
         }
+        .task(id: "\(tier)|\(w.name ?? "")|\(w.account?.nonce ?? 0)") {
+            guard let wallet = w.name else { seatQuote = nil; return }
+            seatQuote = try? await Ledger.seatQuote(tier: tier, account: wallet)
+        }
         .onChange(of: chain) { _, _ in
             if let n = network, !n.tokens.contains(where: { $0.token == coin }) { coin = n.tokens.first?.token ?? "USDC" }
         }
@@ -258,6 +266,7 @@ struct BuySeatPage: View {
                     })
                 }
             }
+            if let split = seatSplitNote { split }
             Text("Seats set your share of mining; paid AI jobs are planned. MLX can lose value. Read the Risks on mlx.app before buying.")
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { FormError(text: error) }
@@ -293,6 +302,27 @@ struct BuySeatPage: View {
         return String(localized: "Wallet Balance pays with the USDC and MLX in this wallet. It holds less than \(WalletFmt.usd(price, digits: 0)) today.")
     }
 
+    /// Both halves before paying for a seat (B-36 L1-9): crypto checkout splits all of the price; a wallet-paid seat
+    /// splits only the fresh USDC part reported by `/api/market/quote?side=seat`.
+    private var seatSplitNote: SeatSplitNote? {
+        guard price > 0 else { return nil }
+        let seatLabel = String(localized: "\(name) seat")
+        let live = Ledger.salesLive() || seatQuote?.sales == true
+        if pay == .crypto {
+            guard live else { return nil }
+            let half = Decimal(price / 2)
+            return SeatSplitNote(seat: seatLabel, pay: Decimal(price), toNetwork: half, buys: half)
+        }
+        if let q = seatQuote, q.hasSalesSplit {
+            return SeatSplitNote(seat: seatLabel, pay: q.payAmount, toNetwork: q.toNetworkAmount, buys: q.buysAmount)
+        }
+        if !walletCovers, walletValue <= 0, live {
+            let half = Decimal(price / 2)
+            return SeatSplitNote(seat: seatLabel, pay: Decimal(price), toNetwork: half, buys: half)
+        }
+        return nil
+    }
+
     private func continueAfterQuestion() {
         if pay == .wallet { go(.review) } else { startCheckout() }
     }
@@ -305,6 +335,7 @@ struct BuySeatPage: View {
                 (Text("Mined MLX unlocks after"), String(localized: "\(lockDays) days")),
                 (Text("Paid from"), String(localized: "This wallet")),
             ])
+            if let split = seatSplitNote { split }
             Text(payPlan).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { FormError(text: error) }
         } footer: {

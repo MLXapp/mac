@@ -100,36 +100,31 @@ struct WalletHomeBlock: View {
     @ObservedObject private var w = NativeWallet.shared
 
     var body: some View {
-        let name = w.name ?? m.account ?? ""
         let a = w.account
         VStack(alignment: .leading, spacing: 10) {
             PanelList {
-                Button { m.openWallet() } label: {
-                    HStack(spacing: 10) {
-                        WalletAvatar(name: name, size: 26)
-                        Text(verbatim: name).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 6)
-                        Label("Wallet", systemImage: "wallet.bifold")
-                            .labelStyle(.titleAndIcon)
-                            .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.hoverRow)
-                .overlay(alignment: .bottom) { Divider().opacity(0.7) }
-                PanelRow(Text(verbatim: "MLX").fontWeight(.semibold), chevron: true, action: { m.openWallet(page: .token("MLX")) }) {
+                PanelIconRow(Text(verbatim: "MLX").fontWeight(.semibold), chevron: true, action: { m.openWallet(page: .token("MLX")) }) {
+                    MlxTokenIcon(size: 24)
+                } trailing: {
                     Text(a.map { WalletFmt.mlx($0.mlx) } ?? "—").font(.system(size: 13, weight: .semibold)).monospacedDigit().contentTransition(.numericText())
                 }
-                PanelRow(Text("Locked MLX"), subtitle: WalletHome.lockedSubtitle(w), chevron: true, action: { m.openWallet(page: .locked) }) {
+                PanelIconRow(Text("Locked MLX"), subtitle: WalletHome.lockedSubtitle(w), chevron: true, action: { m.openWallet(page: .locked) }) {
+                    MlxTokenIcon(size: 24, locked: true)
+                } trailing: {
                     LiveLocked(font: .system(size: 13)).foregroundStyle(.secondary)
                 }
-                PanelRow(Text(verbatim: "USDC"), chevron: true, divider: (a?.usdt ?? 0) > 0, action: { m.openWallet(page: .token("USDC")) }) {
+                PanelIconRow(Text(verbatim: "USDC"), chevron: true, divider: (a?.usdt ?? 0) > 0 || w.tradeStatus?.inTest == true, action: { m.openWallet(page: .token("USDC")) }) {
+                    UsdcTokenIcon(size: 24)
+                } trailing: {
                     Text(a.map { WalletFmt.amount($0.usdc, token: "USDC") } ?? "—").font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit().contentTransition(.numericText())
                 }
+                if w.tradeStatus?.inTest == true {
+                    TradeHomeRow(divider: (a?.usdt ?? 0) > 0) { m.openWallet(page: .trading) }
+                }
                 if let a, a.usdt > 0 {
-                    PanelRow(Text(verbatim: "USDT"), chevron: true, divider: false, action: { m.openWallet(page: .token("USDT")) }) {
+                    PanelIconRow(Text(verbatim: "USDT"), chevron: true, divider: false, action: { m.openWallet(page: .token("USDT")) }) {
+                        UsdtTokenIcon(size: 24)
+                    } trailing: {
                         Text(WalletFmt.amount(a.usdt, token: "USDT")).font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }

@@ -4,7 +4,7 @@ MLX Node is the Mac menu bar app for [MLX](https://mlx.app), the Apple Silicon S
 
 [Download](https://mlx.app/download) · [Live map](https://world.mlx.app) · [Explorer](https://explorer.mlx.app) · [Docs](https://docs.mlx.app)
 
-This is the source of the app that ships on mlx.app as `MLX-Node-<version>.dmg`, signed with Developer ID and notarized by Apple. **Current version: 0.22.4** (see [WHATS-NEW.txt](WHATS-NEW.txt)). It's published so you can read exactly what runs on your Mac, build it yourself, and help make it better.
+This is the source of the app that ships on mlx.app as `MLX-Node-<version>.dmg`, signed with Developer ID and notarized by Apple. **Current version: 0.22.7** (see [WHATS-NEW.txt](WHATS-NEW.txt)). It's published so you can read exactly what runs on your Mac, build it yourself, and help make it better.
 
 Contributing, or pointing a coding agent at this repo? Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 

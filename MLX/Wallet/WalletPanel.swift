@@ -65,6 +65,8 @@ struct WalletPanel: View {
         case .network: return String(localized: "Your Network")
         case .level(let l): return l == 1 ? String(localized: "Level 1 · People You Invited") : l == 2 ? String(localized: "Level 2 · Their Invites") : String(localized: "Level \(l)")
         case .person(let n): return n
+        case .trading: return "USDC Trading Account"
+        case .tradeMove(let moveIn): return moveIn ? String(localized: "Move In") : String(localized: "Move Out")
         }
     }
 
@@ -112,6 +114,8 @@ struct WalletPanel: View {
             case .network: YourNetworkPage()
             case .level(let l): NetworkLevelPage(level: l)
             case .person(let n): NetworkPersonPage(who: n)
+            case .trading: TradingPage()
+            case .tradeMove(let moveIn): TradeMovePage(moveIn: moveIn)
             }
         } else {
             WalletHome()
@@ -248,7 +252,7 @@ struct WalletHome: View {
             if let e = w.loadError, w.account == nil { ErrorLine(text: e) }
             recent
         } footer: {
-            Text(verbatim: "MLX Mainnet").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            MainnetPingLine().frame(maxWidth: .infinity)
         }
     }
 
@@ -268,17 +272,28 @@ struct WalletHome: View {
     private var balances: some View {
         let a = w.account
         return PanelList {
-            PanelRow(Text(verbatim: "MLX").fontWeight(.semibold), chevron: true, action: { w.push(.token("MLX")) }) {
+            PanelIconRow(Text(verbatim: "MLX").fontWeight(.semibold), chevron: true, action: { w.push(.token("MLX")) }) {
+                MlxTokenIcon(size: 24)
+            } trailing: {
                 Text(a.map { WalletFmt.mlx($0.mlx) } ?? "—").font(.system(size: 13, weight: .semibold)).monospacedDigit().contentTransition(.numericText())
             }
-            PanelRow(Text("Locked MLX"), subtitle: Self.lockedSubtitle(w), chevron: true, action: { w.push(.locked) }) {
+            PanelIconRow(Text("Locked MLX"), subtitle: Self.lockedSubtitle(w), chevron: true, action: { w.push(.locked) }) {
+                MlxTokenIcon(size: 24, locked: true)
+            } trailing: {
                 LiveLocked(font: .system(size: 13)).foregroundStyle(.secondary)
             }
-            PanelRow(Text(verbatim: "USDC"), chevron: true, divider: (a?.usdt ?? 0) > 0, action: { w.push(.token("USDC")) }) {
+            PanelIconRow(Text(verbatim: "USDC"), chevron: true, divider: (a?.usdt ?? 0) > 0 || w.tradeStatus?.inTest == true, action: { w.push(.token("USDC")) }) {
+                UsdcTokenIcon(size: 24)
+            } trailing: {
                 Text(a.map { WalletFmt.amount($0.usdc, token: "USDC") } ?? "—").font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit().contentTransition(.numericText())
             }
+            if w.tradeStatus?.inTest == true {
+                TradeHomeRow(divider: (a?.usdt ?? 0) > 0) { w.push(.trading) }
+            }
             if let a, a.usdt > 0 {
-                PanelRow(Text(verbatim: "USDT"), chevron: true, divider: false, action: { w.push(.token("USDT")) }) {
+                PanelIconRow(Text(verbatim: "USDT"), chevron: true, divider: false, action: { w.push(.token("USDT")) }) {
+                    UsdtTokenIcon(size: 24)
+                } trailing: {
                     Text(WalletFmt.amount(a.usdt, token: "USDT")).font(.system(size: 13)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
@@ -405,6 +420,46 @@ struct LinkThisMacCard: View {
     }
 }
 
+/// The wallet page's last line (0.22.5, F-17, board B22Wallet): "● MLX Mainnet · 24 ms", the dot green and blinking like
+/// the Mining dot, the number the round trip of requests MLX Node already makes (`NetPing`) and rolling when it changes.
+/// No answer: the dot red and still, "MLX Mainnet · no connection". Reduce Motion: no blink, no roll.
+struct MainnetPingLine: View {
+    @ObservedObject private var p = NetPing.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LiveDot(color: dotColor, blinks: !p.down && p.ms != nil, size: 7)
+            Group {
+                if p.down {
+                    Text("MLX Mainnet · no connection")
+                } else if let ms = p.ms {
+                    HStack(spacing: 0) {
+                        Text(verbatim: "MLX Mainnet · ")
+                        Text(verbatim: "\(ms)").monospacedDigit()
+                            .contentTransition(reduceMotion ? .identity : .numericText(value: Double(ms)))
+                        Text(verbatim: " ms")
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: "MLX Mainnet · \(ms) ms"))
+                } else {
+                    Text(verbatim: "MLX Mainnet")
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: p.ms)
+        .animation(.smooth(duration: 0.2), value: p.down)
+    }
+
+    private var dotColor: Color {
+        if p.down { return .red }
+        return p.ms == nil ? Color.gray.opacity(0.7) : .green
+    }
+}
+
 /// "● MLX Mainnet" — green while mlx.app answers.
 struct NetworkLine: View {
     @ObservedObject private var w = NativeWallet.shared
@@ -477,7 +532,8 @@ struct TokenPage: View {
 
     var body: some View {
         WalletScroll {
-            VStack(spacing: 4) {
+            VStack(spacing: 6) {
+                TokenIconView(token: token, size: 44)
                 Text(WalletFmt.amount(balance, token: token)).font(.system(size: 30, weight: .bold)).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.5).contentTransition(.numericText())
                 Text("Available").font(.system(size: 13)).foregroundStyle(.secondary)
@@ -538,7 +594,8 @@ struct LockedPage: View {
     var body: some View {
         let g = groups
         WalletScroll {
-            VStack(spacing: 4) {
+            VStack(spacing: 6) {
+                MlxTokenIcon(size: 44, locked: true)
                 LiveLocked(font: .system(size: 30, weight: .bold))
                 if let next = g.first {
                     Text("Next unlock \(next.day.formatted(.dateTime.day().month(.abbreviated))) · \(WalletFmt.mlx(next.amount)) MLX")

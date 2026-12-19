@@ -120,7 +120,7 @@ final class AppModel: ObservableObject {
     /// from the owner's pause (`limits.paused`), which it never changes.
     @Published private(set) var yielding: YieldState = { YieldState().save(); return YieldState() }()
     /// True while MLX Node steps aside for MLX Harness.
-    var isYielded: Bool { yielding.isActive(at: Date()) }
+    var isYielded: Bool { self.yielding.isActive(at: Date()) }
 
     /// 0.20, rules of the road: the owner's own request starts at once; a check job running now lets go of the GPU (as
     /// on a pause) and network work waits until the owner has been quiet for `ownerQuietSeconds`. Time spent working
@@ -486,6 +486,7 @@ final class AppModel: ObservableObject {
         if limits.paused { limits.paused = false }
         startMining()
         firstRunDone = true
+        applyLoginDefault()
         forward = true
         withAnimation(.smooth(duration: 0.4)) { setupOpen = false }
     }
@@ -571,8 +572,10 @@ final class AppModel: ObservableObject {
         body.today = .init(jobs: day.jobs, tokens: day.tokens, passRate: day.passRate)
         body.tps = (live.tokPerSec * 10).rounded() / 10
         let sentAcks = acks
+        let sent = ContinuousClock.now
         do {
             let r = try await api.post("api/worker/hello", body, as: HelloReply.self)
+            NetPing.shared.answered(since: sent)
             online = true
             acks.removeAll { sentAcks.contains($0) }
             if let cmds = r.commands, !cmds.isEmpty { apply(cmds) }
@@ -608,6 +611,8 @@ final class AppModel: ObservableObject {
             if let rev = r.msgRev, rev != hub.msgRev, r.account != nil { Task { await refreshMessages(rev: rev) } }
             autoUpdateNode()
         } catch {
+            // no answer at all turns the wallet page's line red; an error mlx.app answered with is still an answer
+            if NetPing.isNoAnswer(error) { NetPing.shared.noAnswer() } else if !(error is CancellationError) { NetPing.shared.answered(since: sent) }
             online = false
         }
     }
@@ -814,8 +819,12 @@ final class AppModel: ObservableObject {
             do {
                 let ask = Ask(memoryGB: SystemInfo.memoryGB, open: pendingOpen)
                 pendingOpen = nil
+                let sent = ContinuousClock.now
                 reply = try await api.post("api/worker/job", ask, as: JobReply.self)
+                // mlx.app says how long it held the request on purpose (0.22.5 servers); without that, no reading
+                if let held = reply.heldMs { NetPing.shared.answered(since: sent, heldMs: held) }
             } catch {
+                if NetPing.isNoAnswer(error) { NetPing.shared.noAnswer() }
                 online = false
                 lastError = error.localizedDescription
                 return false
@@ -892,7 +901,13 @@ final class AppModel: ObservableObject {
                 body.open = pendingOpen
                 pendingOpen = nil
             }
+            let sent = ContinuousClock.now
             let reply = try? await api.post("api/worker/result", body, as: ResultReply.self)
+            if let reply {
+                // with a next job the request may have been held on purpose; it says for how long (0.22.5 servers)
+                if body.next != true { NetPing.shared.answered(since: sent) }
+                else if let held = reply.next?.heldMs { NetPing.shared.answered(since: sent, heldMs: held) }
+            }
             if let next = reply?.next { queuedJob = (next, Date()) }
             // mlx.app named one slice: it goes with the next job request (a lost one is only a missed check)
             if let ask = reply?.open, let c = committed, let o = c.open(j: ask.j, l: ask.l) {
@@ -1077,7 +1092,7 @@ final class AppModel: ObservableObject {
 
     /// The tour (0.21): one of the home screen's twelve states, with example numbers. Nothing is saved or sent.
     enum TourState: String, CaseIterable {
-        case mining, freeSeat, paused, waiting, offline, update, noWallet, pausedPhone
+        case mining, freeSeat, paused, waiting, waitingWarm, offline, update, noWallet, pausedPhone
     }
 
     /// The seat the tour started with (a Core seat), so the free-seat picture can swap it and put it back.
@@ -1100,6 +1115,8 @@ final class AppModel: ObservableObject {
         ownerBusy = 0
         ownerLast = nil
         activity = .working("tour", 0)
+        // the wallet page's network line, with an example reading (F-17)
+        NetPing.shared.note(24)
         switch t {
         case .mining:
             break
@@ -1113,6 +1130,9 @@ final class AppModel: ObservableObject {
             limits.idleMinutes = 3
             limits.onlyOnAC = true
             activity = .waiting("Waiting for power")
+        case .waitingWarm:
+            // a wait the owner didn't set: no Change on the line under the header (F-16)
+            activity = .waiting("Letting your Mac cool down")
         case .offline:
             online = false
             activity = .waiting("Offline")
@@ -1182,6 +1202,20 @@ final class AppModel: ObservableObject {
             objectWillChange.send()
         }
     }
+    /// 0.22.5 (F-15: "default on", then "keep it to new installs only"): a new install registers the login item
+    /// at the end of its first run (`finishSetup`). Macs set up before keep whatever they had. Once only, behind a saved
+    /// flag, so someone who turns it off afterwards stays off. macOS shows its own notice. A register that fails (or
+    /// needs approval in System Settings) is left as it is and never tried again in a loop.
+    func applyLoginDefault() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: Self.loginDefaultKey) else { return }
+        d.set(true, forKey: Self.loginDefaultKey)
+        if SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
+        loginItemOn = SMAppService.mainApp.status == .enabled
+        objectWillChange.send()
+    }
+    static let loginDefaultKey = "loginItem.defaultOn.v1"
+
     func refreshLoginItem() {
         let v = SMAppService.mainApp.status == .enabled
         if v != loginItemOn { loginItemOn = v; objectWillChange.send() }

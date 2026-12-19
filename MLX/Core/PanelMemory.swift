@@ -18,7 +18,7 @@ struct PanelMemory: Codable, Equatable {
     /// Wallet pages that are kept. The 24 words always ask again, so that page is never reopened by itself.
     static func keeps(page: String) -> Bool {
         let kind = page.split(separator: ":", maxSplits: 1).first.map(String.init) ?? page
-        return ["token", "locked", "activity", "seats", "seat", "buySeat", "send", "receive", "deposit", "swap", "settings", "macs", "invite"].contains(kind)
+        return ["token", "locked", "activity", "seats", "seat", "buySeat", "send", "receive", "deposit", "swap", "trading", "tradeMove", "settings", "macs", "invite"].contains(kind)
     }
 
     /// What is saved: unknown screens become home, pages that aren't kept end the wallet's path there.

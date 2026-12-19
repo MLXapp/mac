@@ -50,6 +50,8 @@ extension NativeWallet.Page {
         case .receive: return "receive"
         case .deposit: return "deposit"
         case .swap(let buy): return buy ? "swap:buy" : "swap:sell"
+        case .trading: return "trading"
+        case .tradeMove(let moveIn): return moveIn ? "tradeMove:in" : "tradeMove:out"
         case .settings: return "settings"
         case .phrase: return "phrase"
         case .macs: return "macs"
@@ -74,6 +76,8 @@ extension NativeWallet.Page {
         case "receive": self = .receive
         case "deposit": self = .deposit
         case "swap": self = .swap(buy: arg != "sell")
+        case "trading": self = .trading
+        case "tradeMove": self = .tradeMove(moveIn: arg != "out")
         case "settings": self = .settings
         case "macs": self = .macs
         case "invite": self = .invite

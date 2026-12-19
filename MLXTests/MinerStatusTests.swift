@@ -61,4 +61,37 @@ final class MinerStatusTests: XCTestCase {
         XCTAssertEqual(MinerStatus.shortModel("Qwen2.5 0.5B · 4-bit"), "Qwen2.5 0.5B")
         XCTAssertNil(MinerStatus.shortModel(""))
     }
+
+    /// 0.22.5 (F-16): the line under the header on Waiting, and Change only for the owner's own limits.
+    func testWaitReasonUnderTheHeader() {
+        let battery = s { $0.waitingReason = "Waiting for power" }
+        XCTAssertEqual(battery.word, .waiting)
+        XCTAssertEqual(WaitReason.of(battery.line), .onBattery)
+        XCTAssertEqual(WaitReason.of(s { $0.waitingReason = "Starts after 3 min idle"; $0.idleMinutes = 3 }.line), .away(minutes: 3))
+        XCTAssertEqual(WaitReason.of(s { $0.waitingReason = "Letting your Mac cool down" }.line), .warm)
+        XCTAssertEqual(WaitReason.of(s { $0.waitingReason = "Low Power Mode is on" }.line), .lowPower)
+        XCTAssertEqual(WaitReason.of(s { $0.waitingReason = "Outside your hours (22:00–07:00)" }.line), .outsideHours)
+        XCTAssertTrue(WaitReason.onBattery.changeOnThisMac)
+        XCTAssertTrue(WaitReason.away(minutes: 3).changeOnThisMac)
+        XCTAssertFalse(WaitReason.outsideHours.changeOnThisMac)
+        XCTAssertFalse(WaitReason.warm.changeOnThisMac)
+        XCTAssertFalse(WaitReason.lowPower.changeOnThisMac)
+        // Paused and Offline keep saying why in the card
+        XCTAssertNil(WaitReason.of(s { $0.paused = true }.line))
+        XCTAssertNil(WaitReason.of(s { $0.online = false }.line))
+        XCTAssertNil(WaitReason.of(s { $0.job = .check }.line))
+    }
+
+    /// 0.22.5 (F-17): the wallet page's round trip is the request less what mlx.app held on purpose.
+    func testNetPingTrip() {
+        XCTAssertEqual(NetPing.trip(total: 24.4, held: 0), 24)
+        XCTAssertEqual(NetPing.trip(total: 3_250, held: 3_200), 50)
+        XCTAssertEqual(NetPing.trip(total: 100, held: 400), 1)
+        XCTAssertNil(NetPing.trip(total: .nan, held: 0))
+        XCTAssertNil(NetPing.trip(total: 40_000, held: 0))
+        XCTAssertTrue(NetPing.isNoAnswer(URLError(.notConnectedToInternet)))
+        XCTAssertTrue(NetPing.isNoAnswer(URLError(.timedOut)))
+        XCTAssertFalse(NetPing.isNoAnswer(URLError(.cancelled)))
+        XCTAssertFalse(NetPing.isNoAnswer(CancellationError()))
+    }
 }

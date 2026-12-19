@@ -36,7 +36,12 @@ struct MinerHome: View {
     var body: some View {
         let status = MinerStatusReader.status(m)
         VStack(alignment: .leading, spacing: 12) {
-            MinerHeader(status: status)
+            VStack(alignment: .leading, spacing: 6) {
+                MinerHeader(status: status)
+                if let why = WaitReason.of(status.line), status.word == .waiting {
+                    WaitReasonRow(why: why).transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let n = m.relinked {
@@ -130,22 +135,31 @@ struct MinerHeader: View {
 /// Reduce Motion it stays green without blinking.
 struct MiningDot: View {
     let on: Bool
+    init(on: Bool) { self.on = on }
+    var body: some View { LiveDot(color: on ? .green : Color.gray.opacity(0.7), blinks: on, size: 10) }
+}
+
+/// A dot that blinks like the Mining dot while `blinks` (down to a quarter and back, 1.4 s); still with Reduce Motion.
+/// The wallet page's network line uses it too (F-17).
+struct LiveDot: View {
+    let color: Color
+    let blinks: Bool
+    var size: CGFloat = 10
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dim = false
-    init(on: Bool) { self.on = on }
 
     var body: some View {
         Circle()
-            .fill(on ? Color.green : Color.gray.opacity(0.7))
-            .frame(width: 10, height: 10)
-            .opacity(on && dim && !reduceMotion ? 0.25 : 1)
+            .fill(color)
+            .frame(width: size, height: size)
+            .opacity(blinks && dim && !reduceMotion ? 0.25 : 1)
             .accessibilityHidden(true)
             .onAppear { blink() }
-            .onChange(of: on) { _, _ in blink() }
+            .onChange(of: blinks) { _, _ in blink() }
     }
 
     private func blink() {
-        guard on, !reduceMotion else {
+        guard blinks, !reduceMotion else {
             withAnimation(.smooth(duration: 0.2)) { dim = false }
             return
         }
@@ -153,7 +167,7 @@ struct MiningDot: View {
         t.disablesAnimations = true
         withTransaction(t) { dim = false }
         DispatchQueue.main.async {
-            guard on else { return }
+            guard blinks else { return }
             withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
         }
     }
@@ -226,7 +240,8 @@ struct MiningActivityCard: View {
                 Text("Mining activity").font(.system(size: 13, weight: .semibold))
                 if opensPage { CardChevron() }
                 Spacer(minLength: 6)
-                Text(MinerLine.text(status.line)).font(.system(size: 11)).foregroundStyle(.secondary)
+                // on Waiting the reason is said once, under the header (F-16), so the card leaves it out
+                Text(saidUnderHeader ? "" : MinerLine.text(status.line)).font(.system(size: 11)).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.tail).contentTransition(.opacity)
             }
             HStack(alignment: .top, spacing: 0) {
@@ -242,6 +257,65 @@ struct MiningActivityCard: View {
             .animation(.smooth(duration: 0.35), value: mining)
         }
         .modifier(OptionalTap(on: opensPage) { m.go(.network) })
+        .accessibilityElement(children: .combine)
+    }
+
+    private var saidUnderHeader: Bool { opensPage && status.word == .waiting && WaitReason.of(status.line) != nil }
+}
+
+// MARK: why it waits (0.22.5, F-16)
+
+/// The words of the line under the header.
+extension WaitReason {
+    var reason: Text {
+        switch self {
+        case .onBattery: return Text("On battery.")
+        case .away: return Text("You're using this Mac.")
+        case .warm: return Text("Your Mac is warm.")
+        case .lowPower: return Text("Low Power Mode is on.")
+        case .outsideHours: return Text("Outside the hours you set.")
+        }
+    }
+
+    /// `from`: the hour mining may start (Limits.hoursFrom), shown in the Mac's own time format.
+    func ends(from hour: Int) -> Text {
+        switch self {
+        case .onBattery: return Text("Mining starts when this Mac is plugged in.")
+        case .away(let n): return n == 1 ? Text("Mining starts after 1 minute away.") : Text("Mining starts after \(n) minutes away.")
+        case .warm: return Text("Mining starts again when it has cooled down.")
+        case .lowPower: return Text("Mining starts when you turn it off.")
+        case .outsideHours: return Text("Mining starts at \(Self.clock(hour)).")
+        }
+    }
+
+    /// "09:00" or "9:00 AM", as this Mac writes times.
+    static func clock(_ hour: Int) -> String {
+        let d = Calendar.current.date(bySettingHour: min(max(hour, 0), 23), minute: 0, second: 0, of: Date()) ?? Date()
+        return d.formatted(date: .omitted, time: .shortened)
+    }
+}
+
+/// "On battery. Mining starts when this Mac is plugged in.          Change"
+struct WaitReasonRow: View {
+    @EnvironmentObject var m: AppModel
+    let why: WaitReason
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            (why.reason.foregroundStyle(.primary).fontWeight(.medium) + Text(verbatim: " ") + why.ends(from: m.limits.hoursFrom).foregroundStyle(.secondary))
+                .font(.system(size: 12))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if why.changeOnThisMac {
+                Button("Change") { m.go(.limits) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .help(Text("Opens This Mac, where this limit is set"))
+            }
+        }
+        .padding(.horizontal, 2)
         .accessibilityElement(children: .combine)
     }
 }

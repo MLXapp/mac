@@ -469,3 +469,68 @@ struct SeatGlyph: View {
             .overlay(Image(systemName: "square.stack.3d.up.fill").font(.system(size: size * 0.44, weight: .semibold)).foregroundStyle(.white))
     }
 }
+
+/// Both halves shown before paying for MLX (B-36 L1-9):
+/// "You pay $100.00. $50.00 goes to the people who brought you to MLX. $50.00 buys your MLX: about 4,854 MLX."
+struct BuySplitNote: View {
+    let pay: Decimal
+    let toNetwork: Decimal
+    let buys: Decimal
+    var mlx: Decimal? = nil
+
+    private var text: String {
+        let p = WalletFmt.usd(NSDecimalNumber(decimal: pay).doubleValue, digits: 2)
+        let n = WalletFmt.usd(NSDecimalNumber(decimal: toNetwork).doubleValue, digits: 2)
+        let b = WalletFmt.usd(NSDecimalNumber(decimal: buys).doubleValue, digits: 2)
+        if let mlx, mlx > 0 {
+            let m = Self.fmtMlx(mlx)
+            return String(localized: "You pay \(p). \(n) goes to the people who brought you to MLX. \(b) buys your MLX: about \(m) MLX.")
+        }
+        return String(localized: "You pay \(p). \(n) goes to the people who brought you to MLX. \(b) buys your MLX.")
+    }
+
+    private static func fmtMlx(_ d: Decimal) -> String {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.numberStyle = .decimal
+        f.groupingSeparator = ","
+        f.usesGroupingSeparator = true
+        f.minimumFractionDigits = 0
+        f.maximumFractionDigits = d < 1 ? 2 : 0
+        return f.string(from: NSDecimalNumber(decimal: d)) ?? WalletFmt.short(d, token: "MLX")
+    }
+
+    var body: some View {
+        PanelCard(spacing: 4) {
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Both halves shown before paying for a seat (B-36 L1-9):
+/// "Core seat, $250.00. $125.00 goes to the people who brought you to MLX. $125.00 goes to the network's treasury."
+struct SeatSplitNote: View {
+    let seat: String
+    let pay: Decimal
+    let toNetwork: Decimal
+    let buys: Decimal
+
+    private var text: String {
+        let p = WalletFmt.usd(NSDecimalNumber(decimal: pay).doubleValue, digits: 2)
+        let n = WalletFmt.usd(NSDecimalNumber(decimal: toNetwork).doubleValue, digits: 2)
+        let b = WalletFmt.usd(NSDecimalNumber(decimal: buys).doubleValue, digits: 2)
+        return String(localized: "\(seat), \(p). \(n) goes to the people who brought you to MLX. \(b) goes to the network's treasury.")
+    }
+
+    var body: some View {
+        PanelCard(spacing: 4) {
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

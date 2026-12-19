@@ -16,7 +16,7 @@ final class NativeWallet: ObservableObject {
 
     /// Pages inside the wallet, pushed and popped with a slide.
     enum Page: Hashable {
-        case token(String), locked, activity, seats, seat(Int), buySeat(String), send, receive, deposit, swap(buy: Bool), settings, phrase, macs, invite, network, level(Int), person(String)
+        case token(String), locked, activity, seats, seat(Int), buySeat(String), send, receive, deposit, swap(buy: Bool), settings, phrase, macs, invite, network, level(Int), person(String), trading, tradeMove(moveIn: Bool)
     }
 
     @Published private(set) var name: String? = NativeWallet.savedName()
@@ -41,6 +41,8 @@ final class NativeWallet: ObservableObject {
     /// nil until known; the not-a-US-person confirmation (needed to buy MLX or a seat).
     @Published private(set) var attested: Bool?
     @Published private(set) var fromUS = false
+    @Published private(set) var tradeStatus: Ledger.TradeStatus?
+    @Published private(set) var hlAccount: Ledger.HLAccount?
     @Published private(set) var loaded = false
     @Published private(set) var loadError: String?
     @Published var path: [Page] = []
@@ -289,6 +291,33 @@ final class NativeWallet: ObservableObject {
             loaded = true
         }
         if let keys { await refreshSigned(keys: keys, name: name) }
+        await refreshTrade()
+    }
+
+    /// True once the wallet's trading address (`m/44'/60'/0'/0/0`) is linked on the ledger.
+    var tradeOpened: Bool {
+        guard let linked = tradeStatus?.linked?.lowercased(), !linked.isEmpty else { return false }
+        if let addr = keys?.trading.address.lowercased() { return linked == addr }
+        return true
+    }
+
+    var tradingAddress: String? {
+        if let a = keys?.trading.address.lowercased() { return a }
+        if let l = tradeStatus?.linked, !l.isEmpty { return l.lowercased() }
+        return nil
+    }
+
+    func refreshTrade() async {
+        guard let name = readName else { return }
+        guard let st = try? await Ledger.tradeStatus(for: name) else { return }
+        withAnimation(.smooth(duration: 0.3)) { tradeStatus = st }
+        if st.inTest, let linked = st.linked, !linked.isEmpty {
+            if let hl = try? await Ledger.hlAccount(address: linked) {
+                withAnimation(.smooth(duration: 0.3)) { hlAccount = hl }
+            }
+        } else {
+            hlAccount = nil
+        }
     }
 
     func refreshMining() async {
@@ -500,6 +529,8 @@ final class NativeWallet: ObservableObject {
         mining = nil
         referrals = nil
         attested = nil
+        tradeStatus = nil
+        hlAccount = nil
         path = []
     }
 
@@ -583,6 +614,60 @@ final class NativeWallet: ObservableObject {
             attested = r.attested ?? false
             fromUS = r.us ?? false
         }
+    }
+
+    // MARK: USDC Trading Account
+
+    /// Confirm eligibility (`trade-v1`) and link this wallet's `m/44'/60'/0'/0/0` trading address on the ledger.
+    func openTradingAccount() async throws -> Ledger.TxRecord {
+        guard let name else { throw Ledger.Failure.server(String(localized: "Open your wallet first.")) }
+        let k = try await authorize(String(localized: "open your USDC Trading Account", comment: "Touch ID prompt; completes the system's sentence “MLX Node is trying to …”"))
+        _ = try await Ledger.attestTrade(account: name, chain: chain, key: k.mlx)
+        let ts = Int64(Date().timeIntervalSince1970 * 1000)
+        let proof = try HyperliquidSign.bindEvmProof(account: name, chain: chain, ts: ts, key: k.trading)
+        let acct = try await Ledger.account(name: name)
+        let rec = try await Ledger.sendTx(
+            ["type": .string("bind_evm"), "address": .string(proof.address), "ts": .int(ts), "sig": .string(proof.sig)],
+            from: name,
+            nonce: acct.nonce + 1,
+            chain: chain,
+            key: k.mlx
+        )
+        await refresh()
+        return rec
+    }
+
+    /// Move USDC from MLX Wallet to the linked Hyperliquid trading address (`withdraw`, chain `hyperliquid`, free).
+    func moveToTrading(amount: Decimal) async throws -> Ledger.TxRecord {
+        guard let name else { throw Ledger.Failure.server(String(localized: "Open your wallet first.")) }
+        guard let units = Ledger.units(amount) else { throw Ledger.Failure.server(String(localized: "Enter an amount.")) }
+        let k = try await authorize(String(localized: "move USDC to your trading account", comment: "Touch ID prompt; completes the system's sentence “MLX Node is trying to …”"))
+        let address = k.trading.address.lowercased()
+        let acct = try await Ledger.account(name: name)
+        let rec = try await Ledger.sendTx(
+            ["type": .string("withdraw"), "token": .string("USDC"), "amount": .string(units), "chain": .string("hyperliquid"), "address": .string(address)],
+            from: name,
+            nonce: acct.nonce + 1,
+            chain: chain,
+            key: k.mlx
+        )
+        Task { await refresh() }
+        return rec
+    }
+
+    /// Move USDC back from Hyperliquid to MLX Wallet via `usdSend` to the pinned treasury address.
+    func moveFromTrading(amount: Decimal) async throws {
+        guard amount >= 1 else { throw Ledger.Failure.server(String(localized: "The smallest move back is $1.")) }
+        let apiTreasury = try await Ledger.hlBridgeTreasury()
+        guard apiTreasury == Ledger.hlTreasury else {
+            throw Ledger.Failure.server(String(localized: "Could not verify the MLX treasury address. Nothing was sent."))
+        }
+        let k = try await authorize(String(localized: "move USDC back to your MLX wallet", comment: "Touch ID prompt; completes the system's sentence “MLX Node is trying to …”"))
+        let amtText = WalletFmt.plain(amount, decimals: 6)
+        let nonce = UInt64(Date().timeIntervalSince1970 * 1000)
+        let payload = try HyperliquidSign.usdSendPayload(destination: Ledger.hlTreasury, amount: amtText, time: nonce, key: k.trading, mainnet: true)
+        try await Ledger.sendHlExchange(body: payload)
+        Task { await refresh() }
     }
 
     // MARK: words

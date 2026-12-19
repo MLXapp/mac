@@ -9,6 +9,15 @@ enum Ledger {
     static var base = URL(string: "https://mlx.app")!
     static let explorer = "https://explorer.mlx.app"
     static let web = "https://wallet.mlx.app"
+    static let trade = "https://trade.mlx.app"
+    static let hlTreasury = "0xcd144676f8587b522616f74fb9b01ac4daf5f879"
+    private static let hlApi = URL(string: "https://api.hyperliquid.xyz")!
+    /// Direct sales cutover (B-36, lib/chain/curve.ts SALES_V1_LIVE = Date.UTC(2026, 11, 16, 15, 0) = 16 Dec 2026 15:00 UTC).
+    static let salesV1Live = Date(timeIntervalSince1970: 1_797_433_200)
+    /// True once the direct sales cutover has passed.
+    static func salesLive(at now: Date = Date()) -> Bool { now >= salesV1Live }
+    /// Days a wallet's own Mac must have worked to earn from its network (lib/chain/curve.ts REF_ACTIVE_DAYS).
+    static let earnMacDays = 7
 
     enum Failure: LocalizedError {
         case server(String), status(Int)
@@ -132,6 +141,35 @@ enum Ledger {
         let todayLive: String?
         let rate: Double?
         let at: Double?
+        /// Aggregate USDC earned from purchases in this wallet's network (B-36 direct sales cutover, GET /api/referrals/<name>).
+        let sales: Sales?
+        struct Sales: Decodable, Equatable {
+            struct LevelAmount: Decodable, Equatable {
+                let level: Int
+                let amount: String
+                var usdc: Decimal { Ledger.amount(amount) }
+            }
+            let total: String
+            let released: String
+            let held: String
+            let waiting: String
+            let confirm: String
+            let confirmUntil: Double?
+            let byLevel: [LevelAmount]?
+            let people: [String: String]?
+            let usConfirmed: Bool?
+
+            var totalAmount: Decimal { Ledger.amount(total) }
+            var releasedAmount: Decimal { Ledger.amount(released) }
+            var heldAmount: Decimal { Ledger.amount(held) }
+            var waitingAmount: Decimal { Ledger.amount(waiting) }
+            var confirmAmount: Decimal { Ledger.amount(confirm) }
+            var pendingAmount: Decimal { heldAmount + waitingAmount + confirmAmount }
+            var confirmDate: Date? { confirmUntil.map { Date(timeIntervalSince1970: $0 / 1000) } }
+            var needsConfirm: Bool { confirmAmount > 0 && usConfirmed != true }
+            func levelAmount(_ level: Int) -> Decimal { byLevel?.first(where: { $0.level == level })?.usdc ?? 0 }
+            func personAmount(_ name: String) -> Decimal { Ledger.amount(people?[name]) }
+        }
         struct Level: Decodable, Equatable, Identifiable {
             let level: Int
             let people: Int
@@ -227,6 +265,7 @@ enum Ledger {
     }
 
     /// A spot quote (GET /api/market/quote, the ledger's own maths): `out`/`minOut` in units, `error` when it'd refuse.
+    /// From the direct sales cutover (B-36 L1-2) a buy also carries `pay`, `toNetwork`, `buys`, `mlx`, `counted` (6-decimal units).
     struct SpotQuote: Decodable, Equatable {
         let side: String
         let tokenIn: String
@@ -236,7 +275,41 @@ enum Ledger {
         let minOut: String
         let price: Double
         let error: String?
+        let pay: String?
+        let toNetwork: String?
+        let buys: String?
+        let mlx: String?
+        let counted: String?
         var outAmount: Decimal { Ledger.amount(out) }
+        var payAmount: Decimal { Ledger.amount(pay ?? amountIn) }
+        var toNetworkAmount: Decimal { Ledger.amount(toNetwork) }
+        var buysAmount: Decimal { Ledger.amount(buys) }
+        var countedAmount: Decimal { Ledger.amount(counted) }
+        var hasSalesSplit: Bool { toNetworkAmount > 0 }
+    }
+
+    /// A wallet-paid seat split quote (GET /api/market/quote?side=seat&tier=...&account=..., B-36 L1-2):
+    /// how much of the seat price is new money and splits between the network and the treasury (6-decimal units).
+    struct SeatQuote: Decodable, Equatable {
+        struct Plan: Decodable, Equatable {
+            let usdc: String
+            let usdt: String
+            let mlx: String
+            let mlxUsd: String
+        }
+        let tier: String
+        let pay: String
+        let toNetwork: String
+        let buys: String
+        let counted: String
+        let plan: Plan?
+        let sales: Bool?
+        let error: String?
+        var payAmount: Decimal { Ledger.amount(pay) }
+        var toNetworkAmount: Decimal { Ledger.amount(toNetwork) }
+        var buysAmount: Decimal { Ledger.amount(buys) }
+        var countedAmount: Decimal { Ledger.amount(counted) }
+        var hasSalesSplit: Bool { toNetworkAmount > 0 }
     }
 
     /// The seats on sale (GET /api/curve now.seats).
@@ -293,6 +366,44 @@ enum Ledger {
     /// `us`: this request came from the United States (buying MLX and seats isn't offered there).
     struct AttestReply: Decodable { let attested: Bool?; let us: Bool? }
 
+    // MARK: USDC Trading Account (trade.mlx.app / Hyperliquid)
+
+    struct TradeStatus: Decodable, Equatable {
+        struct Treasury: Decodable, Equatable {
+            let address: String
+            let reachable: Bool
+            let payableNow: String?
+            var payableAmount: Decimal { payableNow.flatMap { Decimal(string: $0) } ?? 0 }
+        }
+        struct Limits: Decodable, Equatable {
+            let moveInMin: String?
+            let moveInMax: String?
+            var minUsd: Decimal { moveInMin.flatMap { Decimal(string: $0) } ?? 10 }
+            var maxUsd: Decimal { moveInMax.flatMap { Decimal(string: $0) } ?? 2000 }
+        }
+        let pages: Bool?
+        let open: Bool
+        let inTest: Bool
+        let mode: String // trade | view | blocked
+        let reason: String?
+        let linked: String?
+        let treasury: Treasury?
+        let limits: Limits?
+    }
+
+    struct HLPosition: Decodable, Equatable {
+        let coin: String
+        let szi: String
+        let unrealizedPnl: String
+    }
+
+    struct HLAccount: Equatable {
+        let value: Double
+        let withdrawable: Double
+        let used: Double
+        let unrealizedPnl: Double
+    }
+
     // MARK: transport
 
     private struct ErrorBody: Decodable { let error: String?; let code: String? }
@@ -307,7 +418,16 @@ enum Ledger {
     static func send<T: Decodable>(_ req: URLRequest, as: T.Type = T.self) async throws -> T {
         var req = req
         req.setValue("MLXNode/\(SystemInfo.appVersion)", forHTTPHeaderField: "x-mlx-client")
-        let (data, res) = try await URLSession.shared.data(for: req)
+        let sent = ContinuousClock.now
+        let data: Data, res: URLResponse
+        do {
+            (data, res) = try await URLSession.shared.data(for: req)
+        } catch {
+            if NetPing.isNoAnswer(error) { NetPing.noAnswerAsync() }
+            throw error
+        }
+        // mlx.app's own pages answer at once, so the wallet's reads are round trips for its last line too (F-17)
+        if req.url?.host == base.host { NetPing.answeredAsync(since: sent) }
         let status = (res as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             if let e = try? JSONDecoder().decode(ErrorBody.self, from: data), let m = e.error {
@@ -352,7 +472,9 @@ enum Ledger {
             let state: String
             let lastMined: Double?
             let today: String
+            let salesUsdc: String?
             var id: String { name }
+            var salesAmount: Decimal { Ledger.amount(salesUsdc) }
         }
         let level: Int
         let people: Int
@@ -384,6 +506,8 @@ enum Ledger {
         let macsMining: Int
         let invited: Int
         let at: Double
+        let salesUsdc: String?
+        var salesAmount: Decimal { Ledger.amount(salesUsdc) }
     }
     static func person(account: String, who: String, chain: String, key: Curve25519.Signing.PrivateKey) async throws -> Person {
         let q = who.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: ".-_"))) ?? who
@@ -418,6 +542,12 @@ enum Ledger {
         var path = "/api/market/quote?side=\(buy ? "buy" : "sell")&amount=\(units)"
         if let account { path += "&account=\(account)" }
         return try await get(path)
+    }
+
+    static func seatQuote(tier: String, account: String) async throws -> SeatQuote {
+        let t = tier.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tier
+        let a = account.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? account
+        return try await get("/api/market/quote?side=seat&tier=\(t)&account=\(a)")
     }
 
     // MARK: signed reads and requests (x-mlx-auth)
@@ -492,6 +622,42 @@ enum Ledger {
         return try await post("/api/pay", json: try JSONSerialization.data(withJSONObject: body), as: R.self).invoice
     }
 
+    struct DirectDepositCredit: Decodable, Equatable, Identifiable {
+        let chain: String
+        let token: String
+        let usdc: String
+        let txHash: String
+        let at: Double
+        var id: String { "\(chain)-\(txHash)-\(at)" }
+    }
+    struct DirectDepositPendingBtc: Decodable, Equatable, Identifiable {
+        let txHash: String
+        let sats: String
+        let btc: String
+        var id: String { txHash }
+    }
+    struct DirectDepositInfo: Decodable, Equatable {
+        let account: String
+        let evm: String
+        let solana: String
+        let btc: String
+        let minUsd: Double
+        let history: [DirectDepositCredit]
+    }
+    struct DirectDepositCheck: Decodable, Equatable {
+        let credited: [DirectDepositCredit]
+        let pendingBtc: [DirectDepositPendingBtc]?
+        let history: [DirectDepositCredit]?
+    }
+
+    static func directDepositAddresses(account: String) async throws -> DirectDepositInfo {
+        let q = account.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? account
+        return try await get("/api/wallet/deposit-address?account=\(q)")
+    }
+    static func checkDirectDeposits(account: String) async throws -> DirectDepositCheck {
+        try await post("/api/wallet/deposit-address", json: try JSONSerialization.data(withJSONObject: ["account": account]))
+    }
+
     static func payInfo() async throws -> PayInfo { try await get("/api/pay") }
     static func invoice(_ id: String) async throws -> Invoice {
         struct R: Decodable { let invoice: Invoice }
@@ -510,5 +676,75 @@ enum Ledger {
     static var device: Canon {
         .object(["class": .string("mac"), "chip": .string(String(SystemInfo.chip.filter { $0.isLetter || $0.isNumber || $0 == " " }.prefix(24))),
                  "appleSilicon": .bool(true), "memoryGB": .int(SystemInfo.memoryGB), "cores": .int(SystemInfo.cores)])
+    }
+
+    // MARK: Trade API & Hyperliquid
+
+    static func tradeStatus(for account: String) async throws -> TradeStatus {
+        let q = account.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? account
+        return try await get("/api/trade/status?for=\(q)")
+    }
+
+    static func attestTrade(account: String, chain: String, key: Curve25519.Signing.PrivateKey) async throws -> AttestReply {
+        try await signed("POST", "/api/attest", body: ["notUS": .bool(true), "statement": .string("trade-v1"), "lang": .string(attestLanguage), "app": .string("node")],
+                         account: account, chain: chain, key: key)
+    }
+
+    static func hlBridgeTreasury() async throws -> String {
+        struct R: Decodable { let treasury: String? }
+        let r: R = try await get("/api/bridge/hyperliquid")
+        return (r.treasury ?? "").lowercased()
+    }
+
+    private struct HLClearinghouse: Decodable {
+        struct Summary: Decodable { let accountValue: String; let totalMarginUsed: String }
+        struct AssetPos: Decodable { let position: HLPosition }
+        let marginSummary: Summary
+        let withdrawable: String
+        let assetPositions: [AssetPos]
+    }
+
+    private static func hlPost<T: Decodable>(_ path: String, body: Data, as: T.Type = T.self) async throws -> T {
+        var req = URLRequest(url: hlApi.appendingPathComponent(path))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = body
+        let (data, res) = try await URLSession.shared.data(for: req)
+        let status = (res as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw Failure.server("Trading venue answered \(status). Try again in a minute.") }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    static func hlAccount(address: String) async throws -> HLAccount {
+        func fetchDex(_ dex: String?) async throws -> HLClearinghouse {
+            var payload: [String: Any] = ["type": "clearinghouseState", "user": address.lowercased()]
+            if let dex { payload["dex"] = dex }
+            return try await hlPost("info", body: try JSONSerialization.data(withJSONObject: payload))
+        }
+        async let main = fetchDex(nil)
+        async let xyz = try? fetchDex("xyz")
+        let s = try await main
+        let d = await xyz
+        let pos = s.assetPositions.map(\.position) + (d?.assetPositions.map(\.position) ?? [])
+        let val = (Double(s.marginSummary.accountValue) ?? 0) + (d.flatMap { Double($0.marginSummary.accountValue) } ?? 0)
+        let used = (Double(s.marginSummary.totalMarginUsed) ?? 0) + (d.flatMap { Double($0.marginSummary.totalMarginUsed) } ?? 0)
+        let pnl = pos.reduce(0.0) { $0 + (Double($1.unrealizedPnl) ?? 0) }
+        return HLAccount(value: val, withdrawable: Double(s.withdrawable) ?? 0, used: used, unrealizedPnl: pnl)
+    }
+
+    static func sendHlExchange(body: Data) async throws {
+        struct Reply: Decodable { let status: String?; let response: String? }
+        var req = URLRequest(url: hlApi.appendingPathComponent("exchange"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = body
+        let (data, res) = try await URLSession.shared.data(for: req)
+        let status = (res as? HTTPURLResponse)?.statusCode ?? 0
+        if let reply = try? JSONDecoder().decode(Reply.self, from: data), reply.status == "err" {
+            throw Failure.server(reply.response ?? "Trading venue refused the move.")
+        }
+        guard (200..<300).contains(status) else { throw Failure.server("Trading venue answered \(status). Try again in a moment.") }
     }
 }

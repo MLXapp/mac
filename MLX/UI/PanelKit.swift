@@ -214,6 +214,56 @@ struct PanelRow<Trailing: View>: View {
     }
 }
 
+/// A grouped list row with a leading token/account icon, matching `TradeHomeRow`'s alignment.
+struct PanelIconRow<Leading: View, Trailing: View>: View {
+    let title: Text
+    var subtitle: Text?
+    var chevron = false
+    var divider = true
+    var action: (() -> Void)?
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(_ title: Text, subtitle: Text? = nil, chevron: Bool = false, divider: Bool = true,
+         action: (() -> Void)? = nil,
+         @ViewBuilder leading: @escaping () -> Leading,
+         @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
+        self.title = title
+        self.subtitle = subtitle
+        self.chevron = chevron
+        self.divider = divider
+        self.action = action
+        self.leading = leading
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        let row = HStack(spacing: 10) {
+            leading()
+            VStack(alignment: .leading, spacing: 1) {
+                title.font(.system(size: 13)).foregroundStyle(.primary)
+                if let subtitle { subtitle.font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            Spacer(minLength: 6)
+            trailing()
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+            }
+        }
+        .frame(minHeight: 42)
+        .contentShape(Rectangle())
+        VStack(spacing: 0) {
+            if let action {
+                Button(action: action) { row }.buttonStyle(.hoverRow)
+            } else {
+                row
+            }
+        }
+        .overlay(alignment: .bottom) { if divider { Divider().opacity(0.7) } }
+    }
+}
+
 /// A number with its caption under it: "184,200 / tokens handled on this Mac today". "—" while it isn't there.
 struct PanelFigure: View {
     let value: String?

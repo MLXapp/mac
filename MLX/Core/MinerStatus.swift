@@ -93,3 +93,30 @@ struct MinerStatus: Equatable {
         return s.components(separatedBy: " · ").first
     }
 }
+
+/// Why the Mac waits, as the line under the header says it: the reason (ink), what ends the wait (grey), and whether the
+/// owner set the limit (then a blue Change opens This Mac). Board B22Home, fourth panel.
+enum WaitReason: Equatable {
+    case onBattery, away(minutes: Int), warm, lowPower, outsideHours
+
+    static func of(_ l: MinerStatus.Line) -> WaitReason? {
+        switch l {
+        case .onBattery: return .onBattery
+        case .untilYouAway(let n): return .away(minutes: n)
+        case .coolingDown: return .warm
+        case .lowPowerMode: return .lowPower
+        case .outsideHours: return .outsideHours
+        default: return nil
+        }
+    }
+
+    /// A limit the owner set that This Mac can change (plugged in, pause while used): the line gets a blue Change.
+    /// The hours are a limit too, but This Mac has no row for them (they are set from the iPhone app), so Change would
+    /// open a page that can't change them: no Change there until This Mac has an hours row.
+    var changeOnThisMac: Bool {
+        switch self {
+        case .onBattery, .away: return true
+        case .outsideHours, .warm, .lowPower: return false
+        }
+    }
+}

@@ -161,198 +161,150 @@ struct ReceivePage: View {
 
 // MARK: deposit
 
-/// The checkout, native (Deposit, and Receive → Another Network): network, coin and amount, and whether it arrives as
-/// USDC or MLX; then the exact amount and the address until it's paid, it runs out, or the payer pastes the
-/// transaction ID.
+/// Direct personal deposit addresses (Deposit, and Receive → Another Network): send any amount ($1 min)
+/// on EVM (Arbitrum, Base, Ethereum, BNB Chain), Solana, or Bitcoin — no exact decimals or quote required.
 struct DepositPage: View {
     enum Verb { case deposit, receive }
     let verb: Verb
     var top: AnyView? = nil
     @ObservedObject private var w = NativeWallet.shared
-    enum Step: Equatable { case form, attest }
-    @State private var step: Step = .form
-    @State private var forward = true
-    @State private var info: Ledger.PayInfo?
-    @State private var chain = "solana"
-    @State private var coin = "USDC"
-    @State private var amountText = "100"
-    @State private var receive = "USDC"
-    @State private var estimate: Decimal?
-    @State private var invoice: Ledger.Invoice?
-    @State private var busy = false
+    enum Net: Hashable { case evm, solana, btc }
+    @State private var net: Net = .evm
+    @State private var info: Ledger.DirectDepositInfo?
+    @State private var pendingBtc: [Ledger.DirectDepositPendingBtc] = []
+    @State private var credited: [Ledger.DirectDepositCredit] = []
+    @State private var checking = false
     @State private var error: String?
 
-    private var network: Ledger.PayNetwork? { info?.networks.first { $0.chain == chain } }
-    private var tokenInfo: Ledger.PayToken? { network?.tokens.first { $0.token == coin } }
-    private var native: Bool { tokenInfo?.native ?? false }
-    private var price: Double? { info?.prices?[coin] }
-    private var amount: Decimal? { Ledger.parse(amountText) }
-    private var usd: Double? {
-        guard let a = amount else { return nil }
-        let d = NSDecimalNumber(decimal: a).doubleValue
-        return native ? price.map { d * $0 } : d
+    private var address: String {
+        guard let info else { return "" }
+        switch net {
+        case .evm: return info.evm
+        case .solana: return info.solana
+        case .btc: return info.btc
+        }
     }
-    private var amountError: String? {
-        guard let info else { return nil }
-        guard let usd, usd > 0 else { return amountText.isEmpty ? nil : String(localized: "Enter an amount, like 100.") }
-        if usd < info.deposit.min { return String(localized: "The smallest deposit is \(WalletFmt.usd(info.deposit.min, digits: 0)). Enter that or more.") }
-        let max = native ? (info.deposit.nativeMax ?? info.deposit.max) : info.deposit.max
-        if usd > max { return String(localized: "Up to \(WalletFmt.usd(max, digits: 0)) at a time. Enter that or less.") }
-        return nil
+
+    private var subtitle: String {
+        switch net {
+        case .evm: return String(localized: "Arbitrum, Base, Ethereum, BNB Chain — USDC, USDT, ETH, BNB ($1 min)")
+        case .solana: return String(localized: "Solana — USDC, USDT, SOL ($1 min)")
+        case .btc: return String(localized: "Bitcoin — BTC ($1 min, credits after 1 confirmation)")
+        }
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            if let invoice {
-                InvoiceView(invoice: invoice, network: network?.name ?? invoice.chain, title: verb == .receive ? String(localized: "Receive") : String(localized: "Deposit")) {
-                    forward = false
-                    self.invoice = nil
-                    w.step = nil
-                }
-                .transition(StepSlide.transition(forward))
-            } else if step == .attest {
-                AttestStep { forward = true; step = .form; start() }
-                    .transition(StepSlide.transition(forward))
-            } else if let info {
-                if !info.enabled {
-                    Text("Deposits are paused for a moment. Try again soon.").font(.system(size: 13)).foregroundStyle(.secondary)
-                } else {
-                    form(info).transition(StepSlide.transition(forward))
-                }
-            } else if let error {
+        WalletScroll {
+            if let top { top }
+            if let error {
                 FormError(text: error)
+            } else if let info {
+                FormSegments(options: [(Net.evm, Text("EVM")), (Net.solana, Text("Solana")), (Net.btc, Text("Bitcoin"))], value: $net)
+                PanelCard {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 10) {
+                        QRCode(text: address, size: 136)
+                            .padding(8)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        Text(verbatim: address)
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                    HStack(spacing: 8) {
+                        SoftButton(title: Text("Check Now"), action: { Task { await check(silent: false) } })
+                            .disabled(checking)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                if !pendingBtc.isEmpty {
+                    PanelCard {
+                        Text("\(pendingBtc.map(\.btc).joined(separator: ", ")) BTC seen in mempool — credits automatically after 1 confirmation.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if !credited.isEmpty {
+                    PanelCard {
+                        Text(credited.map { "+\($0.usdc) USDC credited from \($0.token) on \($0.chain)" }.joined(separator: " · "))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.green)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if !info.history.isEmpty {
+                    PanelList {
+                        ForEach(Array(info.history.prefix(3).enumerated()), id: \.element.id) { idx, h in
+                            PanelRow(Text(verbatim: "\(h.chain) · \(h.token)"),
+                                     value: Text(verbatim: "+\(h.usdc) USDC"),
+                                     divider: idx < min(info.history.count, 3) - 1)
+                        }
+                    }
+                }
             } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let top { top }
-                    HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }.padding(.vertical, 30)
+                HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }.padding(.vertical, 30)
+            }
+        } footer: {
+            if info != nil {
+                VStack(spacing: 8) {
+                    FormFooter(title: Text("Copy Address"), disabled: address.isEmpty, busy: false) {
+                        Clip.copy(address)
+                        w.say(String(localized: "Address copied"))
+                    }
+                    Text("Send any amount ($1 min) to your personal address. Credited automatically as USDC in your MLX Wallet.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(PanelMotion.page, value: invoice?.id)
-        .animation(PanelMotion.page, value: step)
-        .onChange(of: step) { _, s in
-            w.step = s == .attest ? .init(title: String(localized: "One question first"), back: { forward = false; step = .form }) : nil
-        }
         .task {
-            do { info = try await Ledger.payInfo() } catch { self.error = error.localizedDescription }
-            // never Touch ID or a passkey here (0.18.1): only what's known already
-            await w.checkAttestedQuietly()
-            if w.fromUS { receive = "USDC" }
+            await load()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(12))
+                if info != nil { await check(silent: true) }
+            }
         }
-        .task(id: "\(amountText)|\(coin)|\(receive)|\(chain)|\(info != nil)") { await estimateMLX() }
         .onDisappear { if w.step != nil { w.step = nil } }
     }
 
-    @ViewBuilder private func form(_ info: Ledger.PayInfo) -> some View {
-        WalletScroll {
-            if let top { top }
-            FormChoice(label: Text("Network"), value: network?.name ?? chain, options: info.networks.map(\.name)) { name in
-                if let n = info.networks.first(where: { $0.name == name }) { chain = n.chain }
-            }
-            if let n = network {
-                FormChoice(label: Text("Coin"), value: tokenInfo?.label ?? coin, options: n.tokens.map(\.label)) { label in
-                    if let t = n.tokens.first(where: { $0.label == label }) { coin = t.token }
-                }
-            }
-            FormField(Text("Amount"), placeholder: Text(verbatim: native ? "1" : "100"), text: $amountText, suffix: native ? coin : nil, error: amountError) {
-                InlineChip(title: Text(verbatim: "½")) { step(0.5) }
-                InlineChip(title: Text(verbatim: "2×")) { step(2) }
-            }
-            if native, let usd, let price, amountError == nil {
-                Text("≈ \(WalletFmt.usd(usd)) at \(WalletFmt.usd(price)) per \(coin)").font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
-            }
-            PanelList {
-                MenuField(options: w.fromUS ? ["USDC"] : ["MLX", "USDC"],
-                          titles: w.fromUS ? [String(localized: "USDC (on MLX)")] : ["MLX", String(localized: "USDC (on MLX)")],
-                          pick: { receive = $0 }) {
-                    PanelRow(Text("You receive"), value: Text(receiveLine), chevron: !w.fromUS)
-                }
-                PanelRow(Text("MLX fee"), value: Text("None"), divider: false)
-            }
-            Text(note).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let error { FormError(text: error) }
-        } footer: {
-            FormFooter(title: Text("Continue"), disabled: amountError != nil || amount == nil, busy: busy) {
-                if receive == "MLX", w.attested == false, !w.fromUS {
-                    forward = true
-                    step = .attest
-                } else {
-                    start()
-                }
-            }
-        }
-        .onChange(of: chain) { _, _ in
-            if network?.tokens.contains(where: { $0.token == coin }) != true { coin = network?.tokens.first?.token ?? "USDC" }
-        }
-        .onChange(of: coin) { old, new in convert(from: old, to: new) }
-    }
-
-    private var note: String {
-        if receive == "MLX", let mk = w.market {
-            return String(localized: "Bought at today's spot price, about \(WalletFmt.usd(mk.buyPrice, digits: 4)) per MLX. The fill may move a little with the size.")
-        }
-        if native { return String(localized: "Credited as USDC at the coin's price when it arrives. You can also receive it as MLX.") }
-        return String(localized: "USDC and USDT both arrive as USDC, one for one. You can also receive it as MLX at today's price.")
-    }
-
-    private var receiveLine: String {
-        if receive == "USDC" { return usd.map { String(localized: "about \(WalletFmt.amount(Decimal($0), token: "USDC")) USDC") } ?? "—" }
-        return estimate.map { String(localized: "about \(WalletFmt.amount($0, token: "USDC")) MLX") } ?? "—"
-    }
-
-    private func step(_ f: Double) {
-        guard let a = amount else { return }
-        let next = NSDecimalNumber(decimal: a).doubleValue * f
-        amountText = native ? WalletFmt.plain(Decimal(next), decimals: 6) : String(format: "%.0f", Swift.max(10, next.rounded()))
-    }
-
-    /// Switching between a stablecoin (dollars) and a native coin keeps the value.
-    private func convert(from old: String, to new: String) {
-        guard let info, let a = amount else { return }
-        let wasNative = network?.tokens.first { $0.token == old }?.native ?? false
-        let isNative = network?.tokens.first { $0.token == new }?.native ?? false
-        guard wasNative != isNative else { return }
-        let d = NSDecimalNumber(decimal: a).doubleValue
-        if isNative, let p = info.prices?[new], p > 0 { amountText = WalletFmt.plain(Decimal(d / p), decimals: 6) }
-        else if wasNative, let p = info.prices?[old] { amountText = String(format: "%.0f", (d * p).rounded()) }
-    }
-
-    private func estimateMLX() async {
-        guard receive == "MLX", let usd, usd > 0 else { estimate = nil; return }
-        try? await Task.sleep(for: .milliseconds(350))
-        if Task.isCancelled { return }
-        guard let units = Ledger.units(Decimal(usd)) else { return }
-        // No account: the money isn't in the wallet yet, so a quote checked against the wallet's balance would refuse it.
-        var next: Decimal?
-        if let q = try? await Ledger.spotQuote(buy: true, units: units, account: nil), q.error == nil, q.outAmount > 0 {
-            next = q.outAmount
-        } else if let p = w.market?.buyPrice, p > 0 {
-            next = Decimal(usd / p)
-        }
-        if Task.isCancelled { return }
-        if let next { withAnimation(.smooth(duration: 0.3)) { estimate = next } }
-    }
-
-    private func start() {
-        guard let name = w.name, let a = amount else { return }
-        busy = true
+    private func load() async {
+        guard let name = w.name else { return }
         error = nil
-        Task {
-            do {
-                let inv = try await Ledger.createDeposit(account: name, usd: native ? nil : a, coin: native ? a : nil, chain: chain, token: coin, receive: receive)
-                forward = true
-                invoice = inv
-            } catch {
-                if let f = error as? Ledger.Failure, f.code == "attest" || f.code == "us" {
-                    w.noteRefusal(f.code)
-                    if f.code == "us" { receive = "USDC"; self.error = String(localized: "From the United States, deposits arrive as USDC. Continue to deposit USDC.") }
-                    else { forward = true; step = .attest }
-                } else {
-                    self.error = error.localizedDescription
-                }
+        do {
+            info = try await Ledger.directDepositAddresses(account: name)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func check(silent: Bool) async {
+        guard let name = w.name else { return }
+        if !silent { checking = true }
+        defer { if !silent { checking = false } }
+        do {
+            let res = try await Ledger.checkDirectDeposits(account: name)
+            if let hist = res.history, var cur = info {
+                cur = Ledger.DirectDepositInfo(account: cur.account, evm: cur.evm, solana: cur.solana, btc: cur.btc, minUsd: cur.minUsd, history: hist)
+                info = cur
             }
-            busy = false
+            if let pb = res.pendingBtc { pendingBtc = pb }
+            if !res.credited.isEmpty {
+                credited = Array((res.credited + credited).prefix(5))
+                w.say(String(localized: "Deposit credited"))
+                await w.refresh()
+            } else if !silent {
+                w.say(String(localized: "No new deposit confirmed yet"))
+            }
+        } catch {
+            if !silent { self.error = error.localizedDescription }
         }
     }
 }
@@ -494,8 +446,16 @@ struct InvoiceView: View {
             VStack(spacing: 10) {
                 FormFooter(title: Text("Done")) { w.popToRoot() }
                 HStack(spacing: 8) {
-                    if invoice.node == nil, invoice.mlx == nil, invoice.credited != nil, !w.fromUS {
-                        SoftButton(title: Text("Swap to MLX")) { w.popToRoot(); w.push(.swap(buy: true)) }
+                    if invoice.node == nil, invoice.mlx == nil, invoice.credited != nil {
+                        if w.tradeStatus?.inTest == true, w.tradeStatus?.mode == "trade" {
+                            SoftButton(title: Text("Move to Trading Account")) {
+                                w.popToRoot()
+                                w.push(w.tradeOpened ? .tradeMove(moveIn: true) : .trading)
+                            }
+                        }
+                        if !w.fromUS {
+                            SoftButton(title: Text("Swap to MLX")) { w.popToRoot(); w.push(.swap(buy: true)) }
+                        }
                     }
                     if let tx = invoice.ledgerTx {
                         SoftButton(title: Text("View on the Explorer")) {
@@ -701,6 +661,9 @@ struct SwapPage: View {
                 (Text("At least"), quote == nil ? "—" : "\(minText) \(tokenOut)"),
                 (Text("Available"), "\(WalletFmt.amount(balance, token: tokenIn)) \(tokenIn)"),
             ])
+            if buy, let q = quote, q.error == nil, q.hasSalesSplit {
+                BuySplitNote(pay: q.payAmount, toNetwork: q.toNetworkAmount, buys: q.buysAmount, mlx: q.outAmount)
+            }
             if buy, (w.account?.usdc ?? 0) == 0, w.loaded {
                 SoftButton(title: Text("Top Up First")) { w.push(.deposit) }
             }
@@ -726,6 +689,9 @@ struct SwapPage: View {
                 (Text("At least"), "\(minText) \(tokenOut)"),
                 (Text("Fee"), String(localized: "None")),
             ])
+            if buy, let q = quote, q.hasSalesSplit {
+                BuySplitNote(pay: q.payAmount, toNetwork: q.toNetworkAmount, buys: q.buysAmount, mlx: q.outAmount)
+            }
             Text("If the price moves so you would get less than \(minText) \(tokenOut), nothing is swapped.")
                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { FormError(text: error) }

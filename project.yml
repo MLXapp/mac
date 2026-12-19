@@ -7,8 +7,8 @@ options:
   developmentLanguage: en
 settings:
   base:
-    MARKETING_VERSION: "0.22.4"
-    CURRENT_PROJECT_VERSION: "60"
+    MARKETING_VERSION: "0.22.7"
+    CURRENT_PROJECT_VERSION: "63"
     SWIFT_VERSION: "5.0"
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: NO
@@ -145,6 +145,7 @@ targets:
       - path: MLX/Core/MinerStatus.swift
       - path: MLX/Core/Avatar.swift
       - path: MLX/Core/LiveCount.swift
+      - path: MLX/Core/NetPing.swift
     dependencies:
       - package: MLXKit
     settings:

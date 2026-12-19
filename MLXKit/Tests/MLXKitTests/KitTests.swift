@@ -120,4 +120,33 @@ final class KitTests: XCTestCase {
         XCTAssertFalse(v.exists)
         do { _ = try await v.open(reason: "test"); XCTFail("opened nothing") } catch { XCTAssertTrue(error is VaultProblem) }
     }
+
+    func testHyperliquidBindAndUsdSendMatchesMlxApp() throws {
+        let key = try EVMKey(privateKey: Data(hex: "0x0123456789012345678901234567890123456789012345678901234567890123")!)
+        let ts: Int64 = 1_761_400_000_000
+        let msg = HyperliquidSign.bindEvmMessage(account: "luca.mlx", chain: "mlx-1", address: key.address, ts: ts)
+        let digest = HyperliquidSign.personalDigest(msg)
+        let proof = try HyperliquidSign.bindEvmProof(account: "luca.mlx", chain: "mlx-1", ts: ts, key: key)
+        XCTAssertEqual(proof.address, key.address)
+        let sigData = Data(hex: proof.sig)!
+        XCTAssertEqual(sigData.count, 65)
+        let recovered = EVMKey.recover(digest: digest, signature: EVMSignature(r: sigData.prefix(32), s: sigData.dropFirst(32).prefix(32), v: Int(sigData[64])))
+        XCTAssertEqual(recovered, key.address)
+
+        let payload = try HyperliquidSign.usdSendPayload(
+            destination: "0xcd144676f8587b522616f74fb9b01ac4daf5f879",
+            amount: "25",
+            time: 1_761_500_000_000,
+            key: key,
+            mainnet: true
+        )
+        let obj = try JSONSerialization.jsonObject(with: payload) as? [String: Any]
+        let action = obj?["action"] as? [String: Any]
+        let sig = obj?["signature"] as? [String: Any]
+        XCTAssertEqual(action?["type"] as? String, "usdSend")
+        XCTAssertEqual(action?["signatureChainId"] as? String, "0x66eee")
+        XCTAssertEqual(sig?["r"] as? String, "0x132eb18a521e88533a86fbdb580609d085b03dc16b679656e9d6ad4a6df273e0")
+        XCTAssertEqual(sig?["s"] as? String, "0x022951f7157254b5906f34739284867e86a06b2e3a03f258356de26c71337638")
+        XCTAssertEqual(sig?["v"] as? Int, 27)
+    }
 }
